@@ -1,4 +1,4 @@
-import { X, Volume2, VolumeX } from 'lucide-react';
+import { X, Volume2, VolumeX, Maximize2, Minimize2 } from 'lucide-react';
 import { getPresetSettings } from '../game/graphicsConfig';
 import { GameSettings, GraphicsQuality, ParticleQuality, ShadowQuality, WaterQuality } from '../game/types';
 
@@ -6,6 +6,10 @@ interface SettingsModalProps {
   settings: GameSettings;
   isTouch: boolean;
   isSoftwareGl: boolean;
+  isFullscreen?: boolean;
+  fullscreenSupported?: boolean;
+  fullscreenNote?: string | null;
+  onToggleFullscreen?: () => void;
   onChange: (next: GameSettings) => void;
   onClose: () => void;
 }
@@ -35,7 +39,17 @@ const WATER_OPTIONS: { value: WaterQuality; label: string }[] = [
   { value: 'animated', label: 'Gelombang' },
 ];
 
-export function SettingsModal({ settings, isTouch, isSoftwareGl, onChange, onClose }: SettingsModalProps) {
+export function SettingsModal({
+  settings,
+  isTouch,
+  isSoftwareGl,
+  isFullscreen = false,
+  fullscreenSupported = true,
+  fullscreenNote = null,
+  onToggleFullscreen,
+  onChange,
+  onClose,
+}: SettingsModalProps) {
   return (
     <div
       className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-4"
@@ -276,6 +290,46 @@ export function SettingsModal({ settings, isTouch, isSoftwareGl, onChange, onClo
               className="accent-emerald-500 cursor-pointer"
             />
           </label>
+
+          <label className="flex items-center justify-between text-xs text-slate-200 cursor-pointer pt-1">
+            <span>Ledakan Mob Merusak Blok</span>
+            <input
+              type="checkbox"
+              checked={settings.mobGriefing ?? true}
+              onChange={(e) => onChange({ ...settings, mobGriefing: e.target.checked })}
+              className="w-4 h-4 accent-emerald-500 cursor-pointer"
+            />
+          </label>
+
+          {onToggleFullscreen && (
+            <div className="flex flex-col gap-1.5 pt-2 border-t border-white/10">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-amber-300">Tampilan Layar</span>
+                <button
+                  type="button"
+                  onClick={onToggleFullscreen}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold voxel-slot text-slate-100 hover:text-white cursor-pointer"
+                >
+                  {isFullscreen ? (
+                    <>
+                      <Minimize2 className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Keluar Layar Penuh</span>
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Layar Penuh</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              {(!fullscreenSupported || fullscreenNote) && (
+                <p className="text-[11px] text-amber-200/90 leading-snug">
+                  {fullscreenNote || 'Browser ini belum mendukung mode layar penuh otomatis.'}
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         <button

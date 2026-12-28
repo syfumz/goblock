@@ -3,14 +3,48 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getBlockDef, HOTBAR_SIZE, isPlaceableBlock } from './blocks';
 import { buildChunkMesh } from './chunkMesher';
 import { SoundEngine } from './audio';
-import { createEnemyRig, createPlayerRig, EnemyRig, PlayerRig } from './entities';
+import { createMobRig, createPlayerRig, MobRig, PlayerRig } from './entities';
+import {
+  AI_FAR_THROTTLE_DIST,
+  canTameWithItem,
+  chooseObstacleSteer,
+  computeMobDrops,
+  decideMobAi,
+  DESPAWN_DIST,
+  findSafeSpawnY,
+  isAnimalKind,
+  isBreedingFood,
+  isPlayerLookingAtEnderman,
+  isSkyBlockedAbove,
+  MAX_ANIMALS,
+  MAX_HOSTILES,
+  MOB_SPECS,
+  pickAnimalForBiome,
+  pickHostileForSpawn,
+  SPAWN_MAX_DIST,
+  SPAWN_MIN_DIST,
+} from './mobAi';
 import {
   addItemToInventory,
   consumeFromSlot,
+  consumeItemById,
   createInitialInventory,
   setCreativeHotbarItem,
   swapOrMergeSlots,
 } from './inventory';
+import {
+  damageToolSlot,
+  getBlockDropItem,
+  getItemDef,
+  getMeleeDamage,
+  getMiningStats,
+} from './items';
+import { getCraftingOutputSlot } from './crafting';
+import {
+  createEmptyChestSlots,
+  createEmptyFurnaceState,
+  stepFurnace,
+} from './furnace';
 import {
   blockOverlapsBody,
   FLY_SPEED,
@@ -42,20 +76,25 @@ import {
   TOUCH_HOLD_BREAK_MS,
 } from './graphicsConfig';
 import {
+  ActiveStation,
   AppScreen,
   BlockType,
   CameraMode,
   EnemyKind,
+  FurnaceState,
   GameMode,
   GameSettings,
   HudSnapshot,
   InventorySlot,
+  ItemType,
+  MobKind,
+  MobState,
   RunStats,
   SaveData,
   TargetBlockInfo,
   WeatherType,
 } from './types';
-import { CHUNK_SIZE, chunkKey, WORLD_HEIGHT, WorldData, worldToChunk } from './worldData';
+import { CHUNK_SIZE, chunkKey, editKey, WORLD_HEIGHT, WorldData, worldToChunk } from './worldData';
 
 interface ChunkMeshes {
   opaque?: THREE.Mesh;
@@ -63,20 +102,38 @@ interface ChunkMeshes {
   water?: THREE.Mesh;
 }
 
-interface ActiveEnemy {
+interface ActiveMob {
   id: number;
-  kind: EnemyKind;
-  rig: EnemyRig;
+  kind: MobKind;
+  rig: MobRig;
   body: PhysicsBody;
   yaw: number;
   hp: number;
   maxHp: number;
+  state: MobState;
+  stateTimer: number;
+  wanderX: number;
+  wanderZ: number;
   flashTimer: number;
   attackCooldown: number;
   windupTimer: number;
+  fleeTimer: number;
+  soundTimer: number;
+  eggTimer: number;
+  breedingTimer: number;
+  breedCooldown: number;
   walkPhase: number;
   koTimer: number; // > 0 when dying topple animation plays
   strafeDir: number;
+  tamed: boolean;
+  aggro: boolean;
+  hasWool: boolean;
+  isBaby: boolean;
+  burnTimer: number;
+  carriedBlock: BlockType | null;
+  aiThrottleAcc: number;
+  lastMoveX: number;
+  lastMoveZ: number;
 }
 
 interface Projectile {
@@ -88,11 +145,14 @@ interface Projectile {
   vy: number;
   vz: number;
   life: number;
+  fromPlayer?: boolean;
 }
 
 interface DropItem {
   mesh: THREE.Mesh;
-  blockId: BlockType;
+  blockId: number;
+  count: number;
+  durability?: number;
   x: number;
   y: number;
   z: number;
@@ -135,6 +195,7 @@ export interface EngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onScreenChange: (screen: AppScreen) => void;
   onInventoryToggle: () => void;
+  onStationOpen: () => void;
   onIconsReady: (icons: Record<number, string>) => void;
   onSaveComplete: (savedAt: number) => void;
 }
@@ -183,9 +244,11 @@ export class GoblockEngine {
   private particles: Particle[] = [];
   private particleCursor = 0;
 
-  private enemies: ActiveEnemy[] = [];
+  private enemies: ActiveMob[] = [];
   private nextEnemyId = 1;
   private enemySpawnTimer = 4;
+  private animalSpawnTimer = 1.5;
+  private ridingMobId: number | null = null;
   private projectiles: Projectile[] = [];
   private drops: DropItem[] = [];
   private arrowGeo = new THREE.BoxGeometry(0.08, 0.08, 0.55);
@@ -252,6 +315,10 @@ export class GoblockEngine {
 
   private inventory: (InventorySlot | null)[] = createInitialInventory('survival');
   private selectedSlot = 0;
+  private furnaces = new Map<string, FurnaceState>();
+  private chests = new Map<string, (InventorySlot | null)[]>();
+  private activeStation: ActiveStation | null = null;
+  private furnaceHudAcc = 0;
 
   // Mining target
   private targetBlock: TargetBlockInfo | null = null;
@@ -801,6 +868,9 @@ export class GoblockEngine {
     this.isFlying = false;
     this.clearEnemiesAndDrops();
     this.clearAllChunks();
+    this.furnaces.clear();
+    this.chests.clear();
+    this.activeStation = null;
     this.world = new WorldData(customSeed ?? Math.floor(Math.random() * 90000) + 1000);
     this.inventory = createInitialInventory(mode);
     this.selectedSlot = 0;
@@ -824,6 +894,7 @@ export class GoblockEngine {
     this.resetPlayerToSpawn();
     const startCount = (this.settings.renderDistance * 2 + 1) ** 2;
     this.updateChunksAround(this.playerBody.x, this.playerBody.z, startCount);
+    this.spawnStarterMeadowAnimals();
     this.updateHeldBlockVisual();
     this.setScreen('playing');
     this.inventoryOpen = false;
@@ -842,6 +913,30 @@ export class GoblockEngine {
 
     this.clearEnemiesAndDrops();
     this.clearAllChunks();
+    this.furnaces.clear();
+    this.chests.clear();
+    this.activeStation = null;
+    if (save.furnaces) {
+      for (const [k, st] of save.furnaces) {
+        this.furnaces.set(k, {
+          input: st.input ? { ...st.input } : null,
+          fuel: st.fuel ? { ...st.fuel } : null,
+          output: st.output ? { ...st.output } : null,
+          burnTime: st.burnTime,
+          burnTotal: st.burnTotal,
+          cookTime: st.cookTime,
+          cookTotal: st.cookTotal,
+        });
+      }
+    }
+    if (save.chests) {
+      for (const [k, slots] of save.chests) {
+        this.chests.set(
+          k,
+          slots.map((s) => (s ? { ...s } : null)),
+        );
+      }
+    }
     this.world = new WorldData(save.seed, save.edits);
     this.inventory = save.inventory.length === 36 ? save.inventory : createInitialInventory(save.mode);
     this.selectedSlot = Math.max(0, Math.min(HOTBAR_SIZE - 1, save.selectedSlot || 0));
@@ -895,6 +990,7 @@ export class GoblockEngine {
     this.sound.unlock();
     this.sound.playClick();
     this.inventoryOpen = false;
+    this.activeStation = null;
     this.setScreen('playing');
     this.clearInputs();
     this.emitHud();
@@ -905,6 +1001,7 @@ export class GoblockEngine {
     this.exitPointerLock();
     this.clearInputs();
     this.inventoryOpen = false;
+    this.activeStation = null;
     this.sound.setRaining(false);
     this.setScreen('paused');
     this.emitHud();
@@ -914,6 +1011,7 @@ export class GoblockEngine {
     this.exitPointerLock();
     this.clearInputs();
     this.inventoryOpen = false;
+    this.activeStation = null;
     this.sound.setRaining(false);
     this.setScreen('title');
     this.emitHud();
@@ -924,6 +1022,8 @@ export class GoblockEngine {
     if (open) {
       this.exitPointerLock();
       this.clearInputs();
+    } else {
+      this.activeStation = null;
     }
     this.emitHud();
   }
@@ -941,9 +1041,104 @@ export class GoblockEngine {
     this.emitHud();
   }
 
-  public pickCreativeBlock(blockId: BlockType) {
+  public setInventorySlots(next: (InventorySlot | null)[]) {
+    this.inventory = next.map((s) => (s ? { ...s } : null));
+    this.updateHeldBlockVisual();
+    this.emitHud();
+  }
+
+  public craftFromGrid(grid: (InventorySlot | null)[], gridSize: 2 | 3) {
+    const output = getCraftingOutputSlot(grid, gridSize);
+    if (!output) return;
+    const res = addItemToInventory(this.inventory, output.blockId, output.count, output.durability);
+    this.inventory = res.slots;
+    if (res.remaining > 0) {
+      this.spawnDropItem(
+        this.playerBody.x,
+        this.playerBody.y + 0.6,
+        this.playerBody.z,
+        output.blockId,
+        res.remaining,
+        output.durability,
+      );
+    }
+    this.sound.playPickup();
+    this.updateHeldBlockVisual();
+    this.emitHud();
+  }
+
+  public furnaceAction(
+    action: 'set_input' | 'set_fuel' | 'take_output',
+    slot: InventorySlot | null,
+    nextInventory?: (InventorySlot | null)[],
+  ) {
+    if (!this.activeStation || this.activeStation.kind !== 'furnace') return;
+    const key = editKey(this.activeStation.x, this.activeStation.y, this.activeStation.z);
+    let st = this.furnaces.get(key);
+    if (!st) {
+      st = createEmptyFurnaceState();
+      this.furnaces.set(key, st);
+    }
+
+    if (action === 'set_input') {
+      st.input = slot ? { ...slot } : null;
+      st.cookTime = 0;
+    } else if (action === 'set_fuel') {
+      st.fuel = slot ? { ...slot } : null;
+    } else if (action === 'take_output' && st.output) {
+      const taken = st.output;
+      const res = addItemToInventory(this.inventory, taken.blockId, taken.count, taken.durability);
+      this.inventory = res.slots;
+      if (res.remaining > 0) {
+        st.output = { ...taken, count: res.remaining };
+      } else {
+        st.output = null;
+      }
+      this.sound.playPickup();
+    }
+
+    if (nextInventory) {
+      this.inventory = nextInventory.map((s) => (s ? { ...s } : null));
+    }
+    this.updateHeldBlockVisual();
+    this.emitHud();
+  }
+
+  public updateChest(nextChest: (InventorySlot | null)[], nextInventory: (InventorySlot | null)[]) {
+    if (!this.activeStation || this.activeStation.kind !== 'chest') return;
+    const key = editKey(this.activeStation.x, this.activeStation.y, this.activeStation.z);
+    this.chests.set(
+      key,
+      nextChest.map((s) => (s ? { ...s } : null)),
+    );
+    this.inventory = nextInventory.map((s) => (s ? { ...s } : null));
+    this.updateHeldBlockVisual();
+    this.emitHud();
+  }
+
+  public returnItemsToInventory(items: InventorySlot[]) {
+    for (const item of items) {
+      if (!item) continue;
+      const res = addItemToInventory(this.inventory, item.blockId, item.count, item.durability);
+      this.inventory = res.slots;
+      if (res.remaining > 0) {
+        this.spawnDropItem(
+          this.playerBody.x,
+          this.playerBody.y + 0.6,
+          this.playerBody.z,
+          item.blockId,
+          res.remaining,
+          item.durability,
+        );
+      }
+    }
+    this.updateHeldBlockVisual();
+    this.emitHud();
+  }
+
+  public pickCreativeBlock(itemId: number) {
     if (this.mode !== 'creative') return;
-    this.inventory = setCreativeHotbarItem(this.inventory, this.selectedSlot, blockId);
+    this.inventory = setCreativeHotbarItem(this.inventory, this.selectedSlot, itemId);
     this.updateHeldBlockVisual();
     this.emitHud();
   }
@@ -1063,6 +1258,8 @@ export class GoblockEngine {
       stats: { ...this.stats },
       edits: this.world.serializeEdits(),
       settings: this.settings,
+      furnaces: Array.from(this.furnaces.entries()),
+      chests: Array.from(this.chests.entries()),
     };
     const ok = await saveGame(data);
     if (ok) {
@@ -1226,18 +1423,17 @@ export class GoblockEngine {
 
     if (outcome === 'tap_place' && this.screen === 'playing' && !this.inventoryOpen) {
       if (!this.tryAttackEnemy()) {
-        // Use tapped voxel face first, otherwise fallback to center crosshair target
-        if (this.touchHoldHit) {
-          this.tryPlaceBlockAt(
-            this.touchHoldHit.x,
-            this.touchHoldHit.y,
-            this.touchHoldHit.z,
-            this.touchHoldHit.nx,
-            this.touchHoldHit.ny,
-            this.touchHoldHit.nz,
-          );
-        } else {
-          this.tryPlaceBlock();
+        // Check interactive station blocks, food eating, or bow shooting first
+        const hit = this.touchHoldHit;
+        const interacted = hit
+          ? this.tryInteractOrUse(hit.x, hit.y, hit.z, hit.blockId)
+          : this.tryInteractOrUse();
+        if (!interacted) {
+          if (hit) {
+            this.tryPlaceBlockAt(hit.x, hit.y, hit.z, hit.nx, hit.ny, hit.nz);
+          } else {
+            this.tryPlaceBlock();
+          }
         }
       }
     }
@@ -1287,6 +1483,7 @@ export class GoblockEngine {
   private clearEnemiesAndDrops() {
     for (const e of this.enemies) this.scene.remove(e.rig.group);
     this.enemies = [];
+    this.ridingMobId = null;
     for (const p of this.projectiles) this.scene.remove(p.mesh);
     this.projectiles = [];
     for (const d of this.drops) this.scene.remove(d.mesh);
@@ -1358,36 +1555,347 @@ export class GoblockEngine {
     }
   }
 
-  private tryAttackEnemy(): boolean {
-    if (this.attackCooldown > 0) return false;
-    this.swingTimer = 0.26;
+  private spawnDropItem(
+    x: number,
+    y: number,
+    z: number,
+    itemId: number,
+    count = 1,
+    durability?: number,
+  ) {
+    const def = getItemDef(itemId);
+    const mat = new THREE.MeshStandardMaterial({ color: def.mapColor, roughness: 0.78 });
+    const mesh = new THREE.Mesh(this.dropGeo, mat);
+    mesh.position.set(x, y, z);
+    this.scene.add(mesh);
+    this.drops.push({
+      mesh,
+      blockId: itemId,
+      count,
+      durability,
+      x,
+      y,
+      z,
+      vy: 3.2,
+      age: 0,
+    });
+  }
+
+  private damageHeldToolInSurvival() {
+    if (this.mode !== 'survival') return;
+    const held = this.inventory[this.selectedSlot];
+    if (!held) return;
+    const { slot, broke } = damageToolSlot(held);
+    if (slot === held) return;
+    const next = this.inventory.slice();
+    next[this.selectedSlot] = slot;
+    this.inventory = next;
+    if (broke) {
+      this.sound.playBlockBreak('stone');
+      this.updateHeldBlockVisual();
+    }
+  }
+
+  private tryInteractOrUse(bx?: number, by?: number, bz?: number, hitBlockId?: BlockType): boolean {
+    if (this.screen !== 'playing' || this.inventoryOpen) return false;
+
+    // Dismount riding horse on tap/RMB if not looking at an interactive block
+    if (this.ridingMobId !== null) {
+      const hasMob = this.findLookedAtMob(4.2, true);
+      if (hasMob && hasMob.id === this.ridingMobId) {
+        this.ridingMobId = null;
+        this.sound.playClick();
+        this.emitHud();
+        return true;
+      }
+    }
+
+    // Prioritize interacting with Animals (milk, shear, tame, breed, mount horse)
+    if (this.tryInteractWithMob()) {
+      return true;
+    }
+
+    const tx = bx ?? this.targetBlock?.x;
+    const ty = by ?? this.targetBlock?.y;
+    const tz = bz ?? this.targetBlock?.z;
+    const bid = hitBlockId ?? this.targetBlock?.blockId;
+
+    if (tx !== undefined && ty !== undefined && tz !== undefined && bid !== undefined) {
+      const def = getBlockDef(bid);
+      if (def.interactive === 'crafting') {
+        this.activeStation = { kind: 'crafting', x: tx, y: ty, z: tz };
+        this.inventoryOpen = true;
+        this.exitPointerLock();
+        this.clearInputs();
+        this.sound.playClick();
+        this.callbacks.onStationOpen();
+        this.emitHud();
+        return true;
+      }
+      if (def.interactive === 'furnace') {
+        const key = editKey(tx, ty, tz);
+        if (!this.furnaces.has(key)) this.furnaces.set(key, createEmptyFurnaceState());
+        this.activeStation = { kind: 'furnace', x: tx, y: ty, z: tz };
+        this.inventoryOpen = true;
+        this.exitPointerLock();
+        this.clearInputs();
+        this.sound.playClick();
+        this.callbacks.onStationOpen();
+        this.emitHud();
+        return true;
+      }
+      if (def.interactive === 'chest') {
+        const key = editKey(tx, ty, tz);
+        if (!this.chests.has(key)) this.chests.set(key, createEmptyChestSlots());
+        this.activeStation = { kind: 'chest', x: tx, y: ty, z: tz };
+        this.inventoryOpen = true;
+        this.exitPointerLock();
+        this.clearInputs();
+        this.sound.playClick();
+        this.callbacks.onStationOpen();
+        this.emitHud();
+        return true;
+      }
+      if (def.interactive === 'door') {
+        this.swingTimer = 0.18;
+        this.sound.playBlockPlace('wood');
+        return true;
+      }
+    }
+
+    const slot = this.inventory[this.selectedSlot];
+    if (!slot) return false;
+    const itemDef = getItemDef(slot.blockId);
+
+    // Eating food (Raw or Cooked) in survival
+    if (itemDef.foodHunger && this.mode === 'survival') {
+      const needsFood =
+        this.survival.hunger < MAX_HUNGER ||
+        ((itemDef.foodHealth ?? 0) > 0 && this.survival.health < MAX_HEALTH);
+      if (needsFood) {
+        const res = consumeFromSlot(this.inventory, this.selectedSlot, this.mode, 1);
+        if (res.consumed) {
+          this.inventory = res.slots;
+          this.survival.hunger = Math.min(MAX_HUNGER, this.survival.hunger + itemDef.foodHunger);
+          if (itemDef.foodHealth) {
+            this.survival.health = Math.min(MAX_HEALTH, this.survival.health + itemDef.foodHealth);
+          }
+          this.swingTimer = 0.2;
+          this.sound.playPickup();
+          this.updateHeldBlockVisual();
+          this.emitHud();
+          return true;
+        }
+      }
+    }
+
+    // Firing Bow
+    if (slot.blockId === ItemType.BOW && this.attackCooldown <= 0) {
+      let canShoot = this.mode === 'creative';
+      if (!canShoot) {
+        const arrowRes = consumeItemById(this.inventory, ItemType.ARROW, 1);
+        if (arrowRes.ok) {
+          this.inventory = arrowRes.slots;
+          canShoot = true;
+        }
+      }
+      if (canShoot) {
+        this.attackCooldown = 0.35;
+        this.swingTimer = 0.24;
+        this.damageHeldToolInSurvival();
+        this.getLookDirection(_vecForward);
+        const arrow = new THREE.Mesh(this.arrowGeo, this.arrowMat);
+        const sx = this.playerBody.x + _vecForward.x * 0.6;
+        const sy = this.playerBody.y + EYE_HEIGHT - 0.1 + _vecForward.y * 0.6;
+        const sz = this.playerBody.z + _vecForward.z * 0.6;
+        arrow.position.set(sx, sy, sz);
+        arrow.lookAt(sx + _vecForward.x, sy + _vecForward.y, sz + _vecForward.z);
+        this.scene.add(arrow);
+        this.projectiles.push({
+          mesh: arrow,
+          x: sx,
+          y: sy,
+          z: sz,
+          vx: _vecForward.x * 22,
+          vy: _vecForward.y * 22 + 1.2,
+          vz: _vecForward.z * 22,
+          life: 2.5,
+          fromPlayer: true,
+        });
+        this.sound.playClick();
+        this.emitHud();
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private findLookedAtMob(maxDist = 4.2, onlyAnimals = false): ActiveMob | null {
     const eyeY = this.playerBody.y + EYE_HEIGHT;
     this.getLookDirection(_vecForward);
-
-    let best: ActiveEnemy | null = null;
-    let bestDist = 4.2;
+    let best: ActiveMob | null = null;
+    let bestDist = maxDist;
 
     for (const e of this.enemies) {
       if (e.koTimer > 0) continue;
-      _vecA.set(e.body.x - this.playerBody.x, e.body.y + 1.0 - eyeY, e.body.z - this.playerBody.z);
+      if (onlyAnimals && !isAnimalKind(e.kind)) continue;
+      const centerY = e.body.y + Math.min(1.1, e.body.height * 0.55);
+      _vecA.set(e.body.x - this.playerBody.x, centerY - eyeY, e.body.z - this.playerBody.z);
       const dist = _vecA.length();
       if (dist > bestDist || dist < 0.01) continue;
       _vecA.divideScalar(dist);
       const dot = _vecA.dot(_vecForward);
-      if (dot > 0.76) {
+      if (dot > 0.78) {
         best = e;
         bestDist = dist;
       }
     }
+    return best;
+  }
 
+  private tryInteractWithMob(): boolean {
+    const mob = this.findLookedAtMob(4.2, true);
+    if (!mob) return false;
+
+    const slot = this.inventory[this.selectedSlot];
+    const heldId = slot ? slot.blockId : null;
+    const spec = MOB_SPECS[mob.kind];
+    if (spec.hostile) return false;
+
+    // 1. Milk Cow with Bucket
+    if (mob.kind === 'cow' && heldId === ItemType.BUCKET) {
+      const res = consumeFromSlot(this.inventory, this.selectedSlot, this.mode, 1);
+      if (res.consumed) {
+        this.inventory = res.slots;
+        const add = addItemToInventory(this.inventory, ItemType.MILK_BUCKET, 1);
+        this.inventory = add.slots;
+        if (add.remaining > 0) {
+          this.spawnDropItem(this.playerBody.x, this.playerBody.y + 0.5, this.playerBody.z, ItemType.MILK_BUCKET, 1);
+        }
+        this.sound.playMilk();
+        this.spawnParticles(mob.body.x, mob.body.y + 0.9, mob.body.z, '#f8fafc', 7);
+        this.swingTimer = 0.2;
+        this.emitHud();
+        return true;
+      }
+    }
+
+    // 2. Shear Sheep with Shears
+    if (mob.kind === 'sheep' && mob.hasWool && !mob.isBaby && heldId === ItemType.SHEARS) {
+      mob.hasWool = false;
+      if (mob.rig.woolMesh) mob.rig.woolMesh.visible = false;
+      const woolCount = 1 + Math.floor(Math.random() * 2);
+      this.spawnDropItem(mob.body.x, mob.body.y + 0.7, mob.body.z, ItemType.WOOL, woolCount);
+      this.damageHeldToolInSurvival();
+      this.sound.playShear();
+      this.spawnParticles(mob.body.x, mob.body.y + 0.8, mob.body.z, '#f1f5f9', 10);
+      this.swingTimer = 0.2;
+      this.emitHud();
+      return true;
+    }
+
+    // 3. Tame Wolf (Bone) or Cat (Fish)
+    if (!mob.tamed && (mob.kind === 'wolf' || mob.kind === 'cat') && canTameWithItem(mob.kind, heldId)) {
+      if (this.mode === 'survival') {
+        const res = consumeFromSlot(this.inventory, this.selectedSlot, this.mode, 1);
+        this.inventory = res.slots;
+      }
+      if (Math.random() < 0.75) {
+        mob.tamed = true;
+        mob.state = 'following';
+        if (mob.rig.collarMesh) mob.rig.collarMesh.visible = true;
+        this.spawnParticles(mob.body.x, mob.body.y + 0.9, mob.body.z, '#f43f5e', 10);
+      } else {
+        this.spawnParticles(mob.body.x, mob.body.y + 0.9, mob.body.z, '#94a3b8', 6);
+      }
+      this.sound.playAnimalSound(mob.kind);
+      this.swingTimer = 0.2;
+      this.emitHud();
+      return true;
+    }
+
+    // 4. Feed / Breed animal with favorite food
+    if (isBreedingFood(mob.kind, heldId) && !mob.isBaby && mob.breedCooldown <= 0) {
+      if (this.mode === 'survival') {
+        const res = consumeFromSlot(this.inventory, this.selectedSlot, this.mode, 1);
+        this.inventory = res.slots;
+      }
+      mob.breedingTimer = 14;
+      mob.state = 'breeding';
+      this.spawnParticles(mob.body.x, mob.body.y + 1.0, mob.body.z, '#fb7185', 9);
+      this.sound.playAnimalSound(mob.kind);
+
+      // Pair with another ready animal of same kind nearby to spawn a baby!
+      const partner = this.enemies.find(
+        (other) =>
+          other.id !== mob.id &&
+          other.kind === mob.kind &&
+          other.breedingTimer > 0 &&
+          !other.isBaby &&
+          Math.hypot(other.body.x - mob.body.x, other.body.z - mob.body.z) < 7,
+      );
+      if (partner) {
+        mob.breedingTimer = 0;
+        partner.breedingTimer = 0;
+        mob.breedCooldown = 45;
+        partner.breedCooldown = 45;
+        const bx = (mob.body.x + partner.body.x) * 0.5;
+        const bz = (mob.body.z + partner.body.z) * 0.5;
+        this.spawnMobAt(mob.kind, bx, Math.max(mob.body.y, partner.body.y), bz, true);
+        this.spawnParticles(bx, mob.body.y + 0.8, bz, '#34d399', 12);
+      }
+      this.swingTimer = 0.2;
+      this.emitHud();
+      return true;
+    }
+
+    // 5. Tame & Mount Horse
+    if (mob.kind === 'horse') {
+      if (!mob.tamed) {
+        if (Math.random() < 0.7) {
+          mob.tamed = true;
+          this.spawnParticles(mob.body.x, mob.body.y + 1.4, mob.body.z, '#fb7185', 10);
+          this.ridingMobId = mob.id;
+        } else {
+          mob.fleeTimer = 2.0;
+          this.spawnParticles(mob.body.x, mob.body.y + 1.2, mob.body.z, '#cbd5e1', 6);
+        }
+      } else {
+        this.ridingMobId = mob.id;
+      }
+      this.sound.playAnimalSound('horse');
+      this.emitHud();
+      return true;
+    }
+
+    return false;
+  }
+
+  private tryAttackEnemy(): boolean {
+    if (this.attackCooldown > 0) return false;
+    this.swingTimer = 0.26;
+
+    const best = this.findLookedAtMob(4.2, false);
     if (!best) return false;
 
     this.attackCooldown = 0.28;
-    const dmg = this.mode === 'creative' ? 100 : 6;
+    const dmg = getMeleeDamage(this.inventory[this.selectedSlot], this.mode === 'creative');
+    this.damageHeldToolInSurvival();
     best.hp -= dmg;
     best.flashTimer = 0.14;
+    if (isAnimalKind(best.kind)) {
+      best.fleeTimer = 4.5;
+      best.state = 'fleeing';
+      if (this.ridingMobId === best.id) this.ridingMobId = null;
+      this.sound.playAnimalSound(best.kind);
+    } else {
+      best.aggro = true;
+      this.sound.playEnemyHit();
+    }
+
     this.hitstopTimer = 0.04;
-    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.28);
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.24);
 
     // Knockback away from player
     const kx = best.body.x - this.playerBody.x;
@@ -1397,20 +1905,30 @@ export class GoblockEngine {
     best.body.vz = (kz / kl) * 6.5;
     best.body.vy = 4.2;
 
-    this.spawnParticles(best.body.x, best.body.y + 1.1, best.body.z, '#e85d5d', 9);
+    this.spawnParticles(best.body.x, best.body.y + Math.min(1.1, best.body.height * 0.6), best.body.z, '#e85d5d', 9);
     if (best.hp <= 0) {
-      best.koTimer = 0.45;
-      this.stats.enemiesDefeated += 1;
-      this.sound.playEnemyKo();
-      // Small survival reward: restore 1 hunger on defeating night enemy
-      if (this.mode === 'survival') {
-        this.survival.hunger = Math.min(MAX_HUNGER, this.survival.hunger + 2);
-      }
-    } else {
-      this.sound.playEnemyHit();
+      this.handleEnemyDefeated(best);
     }
     this.emitHud();
     return true;
+  }
+
+  private handleEnemyDefeated(mob: ActiveMob) {
+    if (mob.koTimer > 0) return;
+    mob.koTimer = 0.45;
+    mob.state = 'dead';
+    if (this.ridingMobId === mob.id) this.ridingMobId = null;
+
+    if (!isAnimalKind(mob.kind)) {
+      this.stats.enemiesDefeated += 1;
+    }
+    this.sound.playEnemyKo();
+    if (this.mode === 'survival') {
+      const drops = computeMobDrops(mob.kind, mob.hasWool);
+      for (const d of drops) {
+        this.spawnDropItem(mob.body.x, mob.body.y + 0.55, mob.body.z, d.itemId, d.count);
+      }
+    }
   }
 
   private tryPlaceBlock() {
@@ -1442,13 +1960,14 @@ export class GoblockEngine {
     if (!consumed) return;
 
     this.inventory = slots;
-    const dirty = this.world.setBlock(px, py, pz, consumed);
+    const blockToPlace = consumed as BlockType;
+    const dirty = this.world.setBlock(px, py, pz, blockToPlace);
     for (const key of dirty) {
       const [cxStr, czStr] = key.split(',');
       this.rebuildChunk(Number(cxStr), Number(czStr));
     }
 
-    const def = getBlockDef(consumed);
+    const def = getBlockDef(blockToPlace);
     this.sound.playBlockPlace(def.sound);
     this.swingTimer = 0.2;
     this.stats.blocksPlaced += 1;
@@ -1465,9 +1984,32 @@ export class GoblockEngine {
     const def = getBlockDef(blockId);
     if (!def.breakable) return;
 
+    const heldSlot = this.inventory[this.selectedSlot];
+    const { canHarvest } = getMiningStats(blockId, heldSlot, this.mode === 'creative');
+    const dropItemId = getBlockDropItem(blockId, canHarvest);
+
+    const key = editKey(x, y, z);
+    if (blockId === BlockType.FURNACE || blockId === BlockType.FURNACE_LIT) {
+      const f = this.furnaces.get(key);
+      if (f) {
+        if (f.input) this.spawnDropItem(x + 0.5, y + 0.5, z + 0.5, f.input.blockId, f.input.count, f.input.durability);
+        if (f.fuel) this.spawnDropItem(x + 0.5, y + 0.5, z + 0.5, f.fuel.blockId, f.fuel.count, f.fuel.durability);
+        if (f.output) this.spawnDropItem(x + 0.5, y + 0.5, z + 0.5, f.output.blockId, f.output.count, f.output.durability);
+        this.furnaces.delete(key);
+      }
+    } else if (blockId === BlockType.CHEST) {
+      const chest = this.chests.get(key);
+      if (chest) {
+        for (const s of chest) {
+          if (s) this.spawnDropItem(x + 0.5, y + 0.5, z + 0.5, s.blockId, s.count, s.durability);
+        }
+        this.chests.delete(key);
+      }
+    }
+
     const dirty = this.world.setBlock(x, y, z, BlockType.AIR);
-    for (const key of dirty) {
-      const [cxStr, czStr] = key.split(',');
+    for (const dk of dirty) {
+      const [cxStr, czStr] = dk.split(',');
       this.rebuildChunk(Number(cxStr), Number(czStr));
     }
 
@@ -1476,21 +2018,10 @@ export class GoblockEngine {
     this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.14);
     this.stats.blocksMined += 1;
 
-    if (this.mode === 'survival' && def.drop !== BlockType.AIR) {
-      // Spawn visible bouncing drop cube that auto-collects shortly after
-      const mat = new THREE.MeshStandardMaterial({ color: getBlockDef(def.drop).mapColor, roughness: 0.78 });
-      const mesh = new THREE.Mesh(this.dropGeo, mat);
-      mesh.position.set(x + 0.5, y + 0.45, z + 0.5);
-      this.scene.add(mesh);
-      this.drops.push({
-        mesh,
-        blockId: def.drop,
-        x: x + 0.5,
-        y: y + 0.45,
-        z: z + 0.5,
-        vy: 3.2,
-        age: 0,
-      });
+    this.damageHeldToolInSurvival();
+
+    if (this.mode === 'survival' && dropItemId !== null) {
+      this.spawnDropItem(x + 0.5, y + 0.45, z + 0.5, dropItemId, 1);
     }
 
     this.miningKey = '';
@@ -1618,60 +2149,249 @@ export class GoblockEngine {
     }
   }
 
-  private spawnNightEnemies() {
-    if (this.mode !== 'survival' || !isNightTime(this.survival.timeOfDay)) return;
-    if (this.enemies.length >= 6) return;
+  private countMobs(): { animals: number; hostiles: number } {
+    let animals = 0;
+    let hostiles = 0;
+    for (const m of this.enemies) {
+      if (m.koTimer > 0) continue;
+      if (isAnimalKind(m.kind)) animals += 1;
+      else hostiles += 1;
+    }
+    return { animals, hostiles };
+  }
 
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 14 + Math.random() * 10;
-    const ex = Math.floor(this.playerBody.x + Math.cos(angle) * dist) + 0.5;
-    const ez = Math.floor(this.playerBody.z + Math.sin(angle) * dist) + 0.5;
-    const ey = this.world.getSurfaceY(ex, ez);
-    if (ey <= 16) return; // don't spawn in ocean
-
-    const kinds: EnemyKind[] = ['zombie', 'skeleton', 'charger'];
-    const kind = kinds[Math.floor(Math.random() * kinds.length)];
-    const rig = createEnemyRig(kind);
-    rig.group.position.set(ex, ey, ez);
+  private spawnMobAt(kind: MobKind, x: number, y: number, z: number, isBaby = false): ActiveMob {
+    const spec = MOB_SPECS[kind];
+    const variant =
+      spec.colorVariants.length > 0
+        ? spec.colorVariants[Math.floor(Math.random() * spec.colorVariants.length)]
+        : undefined;
+    const rig = createMobRig(kind, variant);
+    const scale = isBaby ? 0.58 : 1.0;
+    rig.group.scale.setScalar(scale);
+    rig.group.position.set(x, y, z);
     this.scene.add(rig.group);
 
-    this.enemies.push({
+    const mob: ActiveMob = {
       id: this.nextEnemyId++,
       kind,
       rig,
       body: {
-        x: ex,
-        y: ey,
-        z: ez,
+        x,
+        y,
+        z,
         vx: 0,
         vy: 0,
         vz: 0,
-        width: 0.62,
-        height: 1.78,
+        width: spec.width * scale,
+        height: spec.height * scale,
         onGround: true,
         inWater: false,
       },
-      yaw: 0,
-      hp: kind === 'zombie' ? 18 : kind === 'skeleton' ? 14 : 16,
-      maxHp: 18,
+      yaw: Math.random() * Math.PI * 2,
+      hp: spec.maxHp,
+      maxHp: spec.maxHp,
+      state: 'wandering',
+      stateTimer: 2 + Math.random() * 4,
+      wanderX: Math.cos(Math.random() * Math.PI * 2),
+      wanderZ: Math.sin(Math.random() * Math.PI * 2),
       flashTimer: 0,
-      attackCooldown: 1.2,
+      attackCooldown: 1.0,
       windupTimer: 0,
+      fleeTimer: 0,
+      soundTimer: 6 + Math.random() * 14,
+      eggTimer: 32 + Math.random() * 25,
+      breedingTimer: 0,
+      breedCooldown: 0,
       walkPhase: Math.random() * 6,
       koTimer: 0,
       strafeDir: Math.random() > 0.5 ? 1 : -1,
-    });
+      tamed: false,
+      aggro: false,
+      hasWool: true,
+      isBaby,
+      burnTimer: 0,
+      carriedBlock: null,
+      aiThrottleAcc: 0,
+      lastMoveX: 0,
+      lastMoveZ: 0,
+    };
+    this.enemies.push(mob);
+    return mob;
+  }
+
+  private isNaturalGround(b: BlockType): boolean {
+    return (
+      b === BlockType.GRASS ||
+      b === BlockType.DIRT ||
+      b === BlockType.SAND ||
+      b === BlockType.SNOW ||
+      b === BlockType.STONE ||
+      b === BlockType.GRAVEL
+    );
+  }
+
+  private spawnStarterMeadowAnimals() {
+    // Populate a lively Minecraft starter meadow around the cabin (cabin footprint: x 6..10, z -10..-6)
+    const placements: [MobKind, number, number][] = [
+      ['cow', -0.5, -5.5],
+      ['sheep', 12.5, -6.5],
+      ['pig', 1.5, -3.5],
+      ['chicken', 4.5, -3.5],
+      ['horse', 11.5, -4.5],
+      ['cat', 5.5, -5.5], // friendly village cat beside starter cabin entrance
+      ['rabbit', -3.5, -4.5],
+    ];
+    for (const [kind, x, z] of placements) {
+      const approxY = this.world.getSurfaceY(x, z);
+      const safeY = findSafeSpawnY(x, z, approxY, MOB_SPECS[kind].height, (wx, wy, wz) =>
+        this.world.getBlock(wx, wy, wz),
+      );
+      if (safeY !== null && safeY >= 16) {
+        const ground = this.world.getBlock(Math.floor(x), safeY - 1, Math.floor(z));
+        if (!this.isNaturalGround(ground)) continue;
+        this.spawnMobAt(kind, x, safeY, z, false);
+      }
+    }
+  }
+
+  private spawnAmbientAnimals() {
+    const { animals } = this.countMobs();
+    if (animals >= MAX_ANIMALS) return;
+    const angle = Math.random() * Math.PI * 2;
+    const dist = SPAWN_MIN_DIST + Math.random() * (SPAWN_MAX_DIST - SPAWN_MIN_DIST);
+    const ax = Math.floor(this.playerBody.x + Math.cos(angle) * dist) + 0.5;
+    const az = Math.floor(this.playerBody.z + Math.sin(angle) * dist) + 0.5;
+    const col = this.world.getColumnInfo(ax, az);
+    const nearVillage = Math.hypot(ax, az + 6) < 18;
+    const kind = pickAnimalForBiome(col.biome, nearVillage);
+    if (!kind) return;
+
+    const approxY = this.world.getSurfaceY(ax, az);
+    if (approxY <= 16) return;
+    const safeY = findSafeSpawnY(ax, az, approxY, MOB_SPECS[kind].height, (wx, wy, wz) =>
+      this.world.getBlock(wx, wy, wz),
+    );
+    if (safeY !== null) {
+      const ground = this.world.getBlock(Math.floor(ax), safeY - 1, Math.floor(az));
+      if (!this.isNaturalGround(ground)) return;
+      this.spawnMobAt(kind, ax, safeY, az, false);
+    }
+  }
+
+  private spawnNightEnemies() {
+    if (this.mode !== 'survival') return;
+    const { hostiles } = this.countMobs();
+    if (hostiles >= MAX_HOSTILES) return;
+
+    const night = isNightTime(this.survival.timeOfDay);
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 13 + Math.random() * 14;
+    const ex = Math.floor(this.playerBody.x + Math.cos(angle) * dist) + 0.5;
+    const ez = Math.floor(this.playerBody.z + Math.sin(angle) * dist) + 0.5;
+    const approxY = this.world.getSurfaceY(ex, ez);
+    if (approxY <= 16) return;
+
+    const safeY = findSafeSpawnY(ex, ez, approxY, 1.9, (wx, wy, wz) => this.world.getBlock(wx, wy, wz));
+    if (safeY === null) return;
+
+    const skyBlocked = isSkyBlockedAbove(ex, safeY, ez, (wx, wy, wz) => this.world.getBlock(wx, wy, wz));
+    const kind = pickHostileForSpawn(night, skyBlocked);
+    if (!kind) return;
+    this.spawnMobAt(kind, ex, safeY, ez, false);
+  }
+
+  private triggerCreeperExplosion(x: number, y: number, z: number) {
+    this.spawnParticles(x, y + 0.8, z, '#d9f99d', 26);
+    this.spawnParticles(x, y + 0.6, z, '#94a3b8', 16);
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.75);
+    this.sound.playExplosion();
+
+    // Damage player & nearby mobs
+    const pDist = Math.hypot(this.playerBody.x - x, this.playerBody.z - z);
+    if (pDist < 5.0 && this.mode === 'survival') {
+      const falloff = Math.max(0.25, 1 - pDist / 5.0);
+      const kx = (this.playerBody.x - x) / Math.max(0.1, pDist);
+      const kz = (this.playerBody.z - z) / Math.max(0.1, pDist);
+      this.damagePlayer(Math.round(7 * falloff), kx * 9.0, kz * 9.0);
+    }
+
+    // Safely carve explosion crater respecting mobGriefing setting & chunk borders
+    if (this.settings.mobGriefing !== false) {
+      const radius = 2;
+      const dirtyChunks = new Set<string>();
+      const bx0 = Math.floor(x);
+      const by0 = Math.floor(y);
+      const bz0 = Math.floor(z);
+      for (let dy = -1; dy <= radius; dy++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          for (let dx = -radius; dx <= radius; dx++) {
+            if (dx * dx + dy * dy + dz * dz > radius * radius + 0.5) continue;
+            const wx = bx0 + dx;
+            const wy = by0 + dy;
+            const wz = bz0 + dz;
+            if (wy <= 1 || wy >= WORLD_HEIGHT - 1) continue;
+            const b = this.world.getBlock(wx, wy, wz);
+            if (b === BlockType.AIR || b === BlockType.BEDROCK || b === BlockType.WATER) continue;
+            const def = getBlockDef(b);
+            if (!def.breakable) continue;
+            const dirty = this.world.setBlock(wx, wy, wz, BlockType.AIR);
+            for (const dk of dirty) dirtyChunks.add(dk);
+            if (Math.random() < 0.35 && this.mode === 'survival') {
+              const dropId = getBlockDropItem(b, true);
+              if (dropId !== null) this.spawnDropItem(wx + 0.5, wy + 0.4, wz + 0.5, dropId, 1);
+            }
+          }
+        }
+      }
+      for (const dk of dirtyChunks) {
+        const [cxStr, czStr] = dk.split(',');
+        this.rebuildChunk(Number(cxStr), Number(czStr));
+      }
+    }
+  }
+
+  private tryTeleportEnderman(mob: ActiveMob) {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 4 + Math.random() * 8;
+      const tx = Math.floor(mob.body.x + Math.cos(ang) * dist) + 0.5;
+      const tz = Math.floor(mob.body.z + Math.sin(ang) * dist) + 0.5;
+      const approxY = this.world.getSurfaceY(tx, tz);
+      const safeY = findSafeSpawnY(tx, tz, approxY, 2.7, (wx, wy, wz) => this.world.getBlock(wx, wy, wz));
+      if (safeY !== null && safeY >= 16) {
+        this.spawnParticles(mob.body.x, mob.body.y + 1.2, mob.body.z, '#c084fc', 10);
+        mob.body.x = tx;
+        mob.body.y = safeY;
+        mob.body.z = tz;
+        mob.body.vx = 0;
+        mob.body.vz = 0;
+        this.sound.playHostileSound('enderman');
+        this.spawnParticles(tx, safeY + 1.2, tz, '#a855f7', 10);
+        break;
+      }
+    }
   }
 
   private stepEnemies(dt: number) {
-    const isDay = !isNightTime(this.survival.timeOfDay);
+    const isNight = isNightTime(this.survival.timeOfDay);
+    const isDay = !isNight;
+    const eyeY = this.playerBody.y + EYE_HEIGHT;
+    this.getLookDirection(_vecForward);
+    const lookX = _vecForward.x;
+    const lookY = _vecForward.y;
+    const lookZ = _vecForward.z;
+
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
+      const spec = MOB_SPECS[e.kind];
+      const animal = !spec.hostile;
 
       if (e.koTimer > 0) {
         e.koTimer -= dt;
         e.rig.group.rotation.z = Math.min(Math.PI / 2, e.rig.group.rotation.z + dt * 4.5);
-        e.rig.group.scale.setScalar(Math.max(0.05, e.koTimer / 0.45));
+        const baseScale = e.isBaby ? 0.58 : 1.0;
+        e.rig.group.scale.setScalar(Math.max(0.05, (e.koTimer / 0.45) * baseScale));
         if (e.koTimer <= 0) {
           this.scene.remove(e.rig.group);
           this.enemies.splice(i, 1);
@@ -1679,19 +2399,101 @@ export class GoblockEngine {
         continue;
       }
 
-      // Despawn enemies far away or slowly fade during bright daytime
+      // Skip updating mob that player is actively riding (controlled by player input)
+      if (e.id === this.ridingMobId) {
+        e.body.x = this.playerBody.x;
+        e.body.y = Math.max(1, this.playerBody.y - 0.85);
+        e.body.z = this.playerBody.z;
+        e.yaw = this.yaw + Math.PI;
+        e.rig.group.position.set(e.body.x, e.body.y, e.body.z);
+        e.rig.group.rotation.y = e.yaw;
+        const rideSpeed = Math.hypot(this.playerBody.vx, this.playerBody.vz);
+        if (rideSpeed > 0.25) {
+          e.walkPhase += rideSpeed * dt * 2.0;
+          const swing = Math.sin(e.walkPhase) * 0.4;
+          for (let li = 0; li < e.rig.legs.length; li++) {
+            const sign = li === 0 || li === 3 ? 1 : -1;
+            e.rig.legs[li].rotation.x = sign * swing;
+          }
+        } else {
+          for (let li = 0; li < e.rig.legs.length; li++) {
+            e.rig.legs[li].rotation.x = THREE.MathUtils.damp(e.rig.legs[li].rotation.x, 0, 10, dt);
+          }
+        }
+        continue;
+      }
+
       const dx = this.playerBody.x - e.body.x;
       const dz = this.playerBody.z - e.body.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 48 || (isDay && Math.random() < dt * 0.08)) {
+
+      if (dist > DESPAWN_DIST && !e.tamed) {
         this.scene.remove(e.rig.group);
         this.enemies.splice(i, 1);
         continue;
       }
 
-      const dirX = dx / Math.max(0.01, dist);
-      const dirZ = dz / Math.max(0.01, dist);
-      e.yaw = Math.atan2(dirX, dirZ);
+      // Timers
+      e.attackCooldown = Math.max(0, e.attackCooldown - dt);
+      e.fleeTimer = Math.max(0, e.fleeTimer - dt);
+      e.breedingTimer = Math.max(0, e.breedingTimer - dt);
+      e.breedCooldown = Math.max(0, e.breedCooldown - dt);
+      e.stateTimer -= dt;
+
+      // Ambient sound occasionally when close
+      e.soundTimer -= dt;
+      if (e.soundTimer <= 0 && dist < 16) {
+        e.soundTimer = 10 + Math.random() * 14;
+        if (animal) this.sound.playAnimalSound(e.kind);
+        else this.sound.playHostileSound(e.kind);
+      }
+
+      // Chickens lay eggs periodically
+      if (e.kind === 'chicken' && !e.isBaby) {
+        e.eggTimer -= dt;
+        if (e.eggTimer <= 0) {
+          e.eggTimer = 45 + Math.random() * 35;
+          this.spawnDropItem(e.body.x, e.body.y + 0.35, e.body.z, ItemType.EGG, 1);
+        }
+      }
+
+      // Direct sunlight burns Zombies; check sky exposure
+      const skyBlocked = isSkyBlockedAbove(e.body.x, e.body.y, e.body.z, (wx, wy, wz) =>
+        this.world.getBlock(wx, wy, wz),
+      );
+      if (e.kind === 'zombie' && isDay && !skyBlocked && this.weather !== 'rain') {
+        e.burnTimer += dt;
+        if (e.burnTimer >= 1.2) {
+          e.burnTimer = 0;
+          e.hp -= 2;
+          e.flashTimer = 0.14;
+          this.spawnParticles(e.body.x, e.body.y + 1.2, e.body.z, '#f97316', 5);
+          if (e.hp <= 0) {
+            this.handleEnemyDefeated(e);
+            continue;
+          }
+        }
+      }
+
+      // Enderman gaze aggro + rare block picking
+      if (e.kind === 'enderman') {
+        if (!e.aggro && isPlayerLookingAtEnderman(this.playerBody.x, eyeY, this.playerBody.z, lookX, lookY, lookZ, e.body.x, e.body.y, e.body.z)) {
+          e.aggro = true;
+          this.sound.playHostileSound('enderman');
+        }
+        if (this.settings.mobGriefing !== false && !e.carriedBlock && Math.random() < dt * 0.015) {
+          const under = this.world.getBlock(e.body.x, e.body.y - 0.5, e.body.z);
+          if (under === BlockType.GRASS || under === BlockType.DIRT) {
+            const dirty = this.world.setBlock(e.body.x, e.body.y - 0.5, e.body.z, BlockType.AIR);
+            for (const dk of dirty) {
+              const [cxStr, czStr] = dk.split(',');
+              this.rebuildChunk(Number(cxStr), Number(czStr));
+            }
+            e.carriedBlock = under;
+            if (e.rig.carriedBlockMesh) e.rig.carriedBlockMesh.visible = true;
+          }
+        }
+      }
 
       // Hit flash update
       if (e.flashTimer > 0) {
@@ -1702,35 +2504,107 @@ export class GoblockEngine {
         }
       }
 
-      e.attackCooldown = Math.max(0, e.attackCooldown - dt);
-
-      // 3 Distinct enemy AI policies
-      let moveX = 0;
-      let moveZ = 0;
-
-      if (e.kind === 'zombie') {
-        // Policy 1: Relentless direct chaser
-        if (dist > 1.35) {
-          moveX = dirX * 2.4;
-          moveZ = dirZ * 2.4;
-        } else if (e.attackCooldown <= 0 && this.mode === 'survival') {
-          e.attackCooldown = 1.25;
-          this.damagePlayer(3, dirX * 4.5, dirZ * 4.5);
-        }
-      } else if (e.kind === 'skeleton') {
-        // Policy 2: Ranged kiter / strafer shooting arrows
-        if (dist > 11) {
-          moveX = dirX * 2.1;
-          moveZ = dirZ * 2.1;
-        } else if (dist < 6.5) {
-          moveX = -dirX * 1.9 + -dirZ * e.strafeDir * 1.4;
-          moveZ = -dirZ * 1.9 + dirX * e.strafeDir * 1.4;
+      // Wander state changes & grass eating
+      if (e.stateTimer <= 0) {
+        e.stateTimer = 2.5 + Math.random() * 4.5;
+        const r = Math.random();
+        if (animal && (e.kind === 'cow' || e.kind === 'sheep') && r < 0.25) {
+          e.state = 'eating';
+          if (e.kind === 'sheep' && !e.hasWool) {
+            e.hasWool = true;
+            if (e.rig.woolMesh) e.rig.woolMesh.visible = true;
+          }
+        } else if (r < 0.35) {
+          e.state = 'idle';
         } else {
-          moveX = -dirZ * e.strafeDir * 1.5;
-          moveZ = dirX * e.strafeDir * 1.5;
+          e.state = 'wandering';
+          const ang = Math.random() * Math.PI * 2;
+          e.wanderX = Math.cos(ang);
+          e.wanderZ = Math.sin(ang);
         }
-        if (dist < 16 && e.attackCooldown <= 0 && this.mode === 'survival') {
-          e.attackCooldown = 2.6;
+      }
+
+      const dirX = dx / Math.max(0.01, dist);
+      const dirZ = dz / Math.max(0.01, dist);
+
+      // Find nearest hostile for tamed wolf protection
+      let nearestHostile: ActiveMob | null = null;
+      let nearestHostileDist = 999;
+      let dirToHostileX = 0;
+      let dirToHostileZ = 0;
+      if (e.kind === 'wolf' && e.tamed) {
+        for (const other of this.enemies) {
+          if (other.koTimer > 0 || isAnimalKind(other.kind)) continue;
+          const hd = Math.hypot(other.body.x - e.body.x, other.body.z - e.body.z);
+          if (hd < nearestHostileDist) {
+            nearestHostileDist = hd;
+            nearestHostile = other;
+          }
+        }
+        if (nearestHostile && nearestHostileDist > 0.01) {
+          dirToHostileX = (nearestHostile.body.x - e.body.x) / nearestHostileDist;
+          dirToHostileZ = (nearestHostile.body.z - e.body.z) / nearestHostileDist;
+        }
+      }
+
+      // Throttle AI decisions for far mobs (> AI_FAR_THROTTLE_DIST) for Android performance
+      let moveX = e.lastMoveX;
+      let moveZ = e.lastMoveZ;
+      e.aiThrottleAcc -= dt;
+      if (dist <= AI_FAR_THROTTLE_DIST || e.aiThrottleAcc <= 0) {
+        e.aiThrottleAcc = dist > AI_FAR_THROTTLE_DIST ? 0.32 : 0;
+        const ai = decideMobAi({
+          kind: e.kind,
+          state: e.state,
+          hp: e.hp,
+          tamed: e.tamed,
+          aggro: e.aggro,
+          fleeTimer: e.fleeTimer,
+          isNight,
+          exposedToSun: isDay && !skyBlocked,
+          distToPlayer: dist,
+          dirToPlayerX: dirX,
+          dirToPlayerZ: dirZ,
+          wanderX: e.wanderX,
+          wanderZ: e.wanderZ,
+          nearestHostileDist,
+          dirToHostileX,
+          dirToHostileZ,
+          attackCooldown: e.attackCooldown,
+          breedingTimer: e.breedingTimer,
+          stateTimer: e.stateTimer,
+          rng: Math.random(),
+        });
+
+        e.state = ai.state;
+        moveX = ai.moveX;
+        moveZ = ai.moveZ;
+
+        // Obstacle avoidance whisker steering
+        if (Math.hypot(moveX, moveZ) > 0.1) {
+          const steer = chooseObstacleSteer(e.body.x, e.body.y, e.body.z, moveX, moveZ, (wx, wy, wz) =>
+            this.world.getBlock(wx, wy, wz),
+          );
+          const spd = Math.hypot(moveX, moveZ);
+          moveX = steer.x * spd;
+          moveZ = steer.z * spd;
+        }
+
+        // Actions
+        if (ai.shouldAttack) {
+          if (e.kind === 'wolf' && nearestHostile) {
+            e.attackCooldown = spec.attackCooldown;
+            nearestHostile.hp -= spec.attackDamage;
+            nearestHostile.flashTimer = 0.14;
+            this.sound.playAnimalSound('wolf');
+            if (nearestHostile.hp <= 0) this.handleEnemyDefeated(nearestHostile);
+          } else if (spec.hostile && this.mode === 'survival') {
+            e.attackCooldown = spec.attackCooldown;
+            this.damagePlayer(spec.attackDamage, dirX * 4.5, dirZ * 4.5);
+          }
+        }
+        if (ai.shouldShoot && this.mode === 'survival') {
+          e.attackCooldown = spec.attackCooldown;
           const arrow = new THREE.Mesh(this.arrowGeo, this.arrowMat);
           arrow.position.set(e.body.x, e.body.y + 1.3, e.body.z);
           arrow.lookAt(this.playerBody.x, this.playerBody.y + 1.1, this.playerBody.z);
@@ -1746,58 +2620,105 @@ export class GoblockEngine {
             life: 2.2,
           });
         }
-      } else {
-        // Policy 3: Creeper-inspired Charger with glowing windup telegraph!
-        if (dist < 3.6 && e.windupTimer <= 0 && this.mode === 'survival') {
-          e.windupTimer = 0.85;
+        if (ai.shouldStartFuse && e.windupTimer <= 0 && this.mode === 'survival') {
+          e.windupTimer = 1.05;
+          this.sound.playHostileSound('creeper');
         }
-        if (e.windupTimer > 0) {
+        if (ai.shouldTeleport) {
+          this.tryTeleportEnderman(e);
+        }
+
+        e.lastMoveX = moveX;
+        e.lastMoveZ = moveZ;
+      }
+
+      // Creeper fuse swelling animation & explosion
+      if (e.kind === 'creeper' && e.windupTimer > 0) {
+        if (dist > 5.8) {
+          e.windupTimer = 0;
+          e.rig.group.scale.setScalar(1);
+        } else {
           e.windupTimer -= dt;
           const pulse = Math.sin(e.windupTimer * 28) * 0.5 + 0.5;
-          e.rig.group.scale.set(1 + pulse * 0.16, 1 - pulse * 0.08, 1 + pulse * 0.16);
+          e.rig.group.scale.set(1 + pulse * 0.2, 1 - pulse * 0.08, 1 + pulse * 0.2);
           for (const m of e.rig.flashMaterials) {
             m.emissive.setHex(0xeef5a2);
-            m.emissiveIntensity = pulse * 0.85;
+            m.emissiveIntensity = pulse * 0.9;
           }
           if (e.windupTimer <= 0) {
-            this.spawnParticles(e.body.x, e.body.y + 0.8, e.body.z, '#d9f99d', 24);
-            this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.65);
-            this.sound.playEnemyKo();
-            if (dist < 4.4) {
-              this.damagePlayer(6, dirX * 9.0, dirZ * 9.0);
-            }
+            this.triggerCreeperExplosion(e.body.x, e.body.y, e.body.z);
             this.scene.remove(e.rig.group);
             this.enemies.splice(i, 1);
             continue;
           }
-        } else if (dist > 2.2) {
-          moveX = dirX * 2.8;
-          moveZ = dirZ * 2.8;
         }
       }
 
-      // Smooth knockback decay
+      // Smooth velocity damping
       e.body.vx = THREE.MathUtils.damp(e.body.vx, moveX, 5, dt);
       e.body.vz = THREE.MathUtils.damp(e.body.vz, moveZ, 5, dt);
 
-      // Hop over 1-block ledges when blocked
       const prevX = e.body.x;
       const prevZ = e.body.z;
       stepBodyPhysics(e.body, dt, (x, y, z) => this.world.getBlock(x, y, z), false, 0);
       const moved = Math.hypot(e.body.x - prevX, e.body.z - prevZ);
-      if (e.body.onGround && Math.hypot(moveX, moveZ) > 0.5 && moved < 0.015) {
-        e.body.vy = 7.6;
+
+      // Jump over 1-block ledges; Spiders climb walls; Rabbits hop naturally!
+      if (Math.hypot(moveX, moveZ) > 0.35 && moved < 0.014) {
+        if (e.kind === 'spider') {
+          e.body.vy = 4.6;
+        } else if (e.body.onGround) {
+          e.body.vy = 7.4;
+        }
+      } else if (e.kind === 'rabbit' && e.body.onGround && Math.hypot(moveX, moveZ) > 0.4) {
+        e.body.vy = 5.4;
+      }
+
+      if (Math.hypot(moveX, moveZ) > 0.15) {
+        e.yaw = Math.atan2(moveX, moveZ);
+      } else if (spec.hostile && dist < 8) {
+        e.yaw = Math.atan2(dirX, dirZ);
       }
 
       e.rig.group.position.set(e.body.x, e.body.y, e.body.z);
       e.rig.group.rotation.y = e.yaw;
-      e.walkPhase += moved * 5.2;
-      const swing = Math.sin(e.walkPhase) * 0.6;
-      e.rig.leftLeg.rotation.x = swing;
-      e.rig.rightLeg.rotation.x = -swing;
+
+      // Rich voxel animations per species (diagonal gait for quadrupeds, damp to 0 when idle)
+      const isMovingMob = moved > 0.002;
+      if (isMovingMob) {
+        e.walkPhase += moved * 5.2;
+      } else if (e.kind === 'chicken') {
+        e.walkPhase += dt * 1.4;
+      }
+      const amp = e.rig.legs.length === 4 ? (e.kind === 'horse' ? 0.36 : 0.42) : 0.48;
+      const targetSwing = isMovingMob ? Math.sin(e.walkPhase) * amp : 0;
+      for (let li = 0; li < e.rig.legs.length; li++) {
+        const sign = e.rig.legs.length === 4 ? (li === 0 || li === 3 ? 1 : -1) : li % 2 === 0 ? 1 : -1;
+        e.rig.legs[li].rotation.x = THREE.MathUtils.damp(
+          e.rig.legs[li].rotation.x,
+          sign * targetSwing,
+          12,
+          dt,
+        );
+      }
+      if (e.rig.wings) {
+        const flap = !e.body.onGround ? Math.sin(e.walkPhase * 4.5) * 0.85 : Math.sin(e.walkPhase * 0.7) * 0.18;
+        e.rig.wings[0].rotation.z = flap;
+        e.rig.wings[1].rotation.z = -flap;
+      }
+      if (e.rig.tail) {
+        e.rig.tail.rotation.y = Math.sin(e.walkPhase * 1.8) * (e.tamed ? 0.55 : 0.22);
+      }
+      if (e.state === 'eating') {
+        e.rig.head.rotation.x = 0.55 + Math.sin(performance.now() * 0.012) * 0.12;
+      } else if (e.state === 'sleeping') {
+        e.rig.head.rotation.x = 0.45;
+      } else {
+        e.rig.head.rotation.x = Math.sin(e.walkPhase * 0.5) * 0.06;
+      }
     }
 
-    // Step skeleton arrows
+    // Step skeleton & player arrows
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.life -= dt;
@@ -1807,18 +2728,90 @@ export class GoblockEngine {
       p.z += p.vz * dt;
       p.mesh.position.set(p.x, p.y, p.z);
 
-      const hitPlayer =
-        Math.hypot(p.x - this.playerBody.x, p.z - this.playerBody.z) < 0.6 &&
-        p.y >= this.playerBody.y &&
-        p.y <= this.playerBody.y + 1.8;
+      let removed = false;
+      if (p.fromPlayer) {
+        for (const e of this.enemies) {
+          if (e.koTimer > 0) continue;
+          const hitEnemy =
+            Math.hypot(p.x - e.body.x, p.z - e.body.z) < Math.max(0.65, e.body.width * 0.85) &&
+            p.y >= e.body.y &&
+            p.y <= e.body.y + e.body.height + 0.15;
+          if (hitEnemy) {
+            e.hp -= 6;
+            e.flashTimer = 0.14;
+            e.aggro = true;
+            if (isAnimalKind(e.kind)) e.fleeTimer = 4.0;
+            e.body.vx = p.vx * 0.25;
+            e.body.vz = p.vz * 0.25;
+            e.body.vy = 3.2;
+            this.spawnParticles(e.body.x, e.body.y + e.body.height * 0.6, e.body.z, '#e85d5d', 8);
+            if (e.hp <= 0) {
+              this.handleEnemyDefeated(e);
+            } else {
+              this.sound.playEnemyHit();
+            }
+            this.emitHud();
+            removed = true;
+            break;
+          }
+        }
+      } else {
+        const hitPlayer =
+          Math.hypot(p.x - this.playerBody.x, p.z - this.playerBody.z) < 0.6 &&
+          p.y >= this.playerBody.y &&
+          p.y <= this.playerBody.y + 1.8;
 
-      if (hitPlayer) {
-        this.damagePlayer(2, p.vx * 0.25, p.vz * 0.25);
+        if (hitPlayer) {
+          this.damagePlayer(2, p.vx * 0.25, p.vz * 0.25);
+          removed = true;
+        }
+      }
+
+      if (removed || p.life <= 0 || this.world.getBlock(p.x, p.y, p.z) !== BlockType.AIR) {
         this.scene.remove(p.mesh);
         this.projectiles.splice(i, 1);
-      } else if (p.life <= 0 || this.world.getBlock(p.x, p.y, p.z) !== BlockType.AIR) {
-        this.scene.remove(p.mesh);
-        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  private stepFurnaces(dt: number) {
+    let activeChanged = false;
+    for (const [key, state] of this.furnaces.entries()) {
+      const { changed, litChanged, smelted } = stepFurnace(state, dt);
+      if (litChanged) {
+        const [xStr, yStr, zStr] = key.split(',');
+        const fx = Number(xStr);
+        const fy = Number(yStr);
+        const fz = Number(zStr);
+        const current = this.world.getBlock(fx, fy, fz);
+        if (current === BlockType.FURNACE || current === BlockType.FURNACE_LIT) {
+          const nextBlock = state.burnTime > 0 ? BlockType.FURNACE_LIT : BlockType.FURNACE;
+          if (current !== nextBlock) {
+            const dirty = this.world.setBlock(fx, fy, fz, nextBlock);
+            for (const dk of dirty) {
+              const [cxStr, czStr] = dk.split(',');
+              this.rebuildChunk(Number(cxStr), Number(czStr));
+            }
+          }
+        }
+      }
+      if (smelted) {
+        const [xStr, yStr, zStr] = key.split(',');
+        this.spawnParticles(Number(xStr) + 0.5, Number(yStr) + 1.0, Number(zStr) + 0.5, '#fb923c', 6);
+      }
+      if (
+        changed &&
+        this.activeStation?.kind === 'furnace' &&
+        editKey(this.activeStation.x, this.activeStation.y, this.activeStation.z) === key
+      ) {
+        activeChanged = true;
+      }
+    }
+    if (activeChanged) {
+      this.furnaceHudAcc += dt;
+      if (this.furnaceHudAcc >= 0.12) {
+        this.furnaceHudAcc = 0;
+        this.emitHud();
       }
     }
   }
@@ -1841,14 +2834,18 @@ export class GoblockEngine {
       const dist = Math.hypot(d.x - this.playerBody.x, d.z - this.playerBody.z);
       // Auto-collect nearby or after 1.1s so player always receives mined blocks reliably
       if ((dist < 2.2 && d.age > 0.2) || d.age > 1.4) {
-        const res = addItemToInventory(this.inventory, d.blockId, 1);
+        const res = addItemToInventory(this.inventory, d.blockId, d.count, d.durability);
         this.inventory = res.slots;
-        this.sound.playPickup();
-        this.scene.remove(d.mesh);
-        (d.mesh.material as THREE.Material).dispose();
-        this.drops.splice(i, 1);
-        this.updateHeldBlockVisual();
-        this.emitHud();
+        if (res.remaining <= 0) {
+          this.sound.playPickup();
+          this.scene.remove(d.mesh);
+          (d.mesh.material as THREE.Material).dispose();
+          this.drops.splice(i, 1);
+          this.updateHeldBlockVisual();
+          this.emitHud();
+        } else {
+          d.count = res.remaining;
+        }
       }
     }
   }
@@ -1939,7 +2936,14 @@ export class GoblockEngine {
     const isMoving = inputLen > 0.08;
     const isSprinting =
       isMoving && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touchSprint);
-    const speed = this.isFlying ? FLY_SPEED : isSprinting ? SPRINT_SPEED : WALK_SPEED;
+    const speed =
+      this.ridingMobId !== null
+        ? MOB_SPECS.horse.runSpeed
+        : this.isFlying
+          ? FLY_SPEED
+          : isSprinting
+            ? SPRINT_SPEED
+            : WALK_SPEED;
 
     // Horizontal forward/right projected from yaw
     _vecForward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
@@ -1965,7 +2969,12 @@ export class GoblockEngine {
       if (this.keys.has('Space')) flyVert += 1;
       if (this.keys.has('KeyC') || this.keys.has('ShiftLeft')) flyVert -= 1;
     } else if (!this.isFlying) {
-      if (this.playerBody.inWater && jumpHeld) {
+      const onLadder =
+        this.world.getBlock(this.playerBody.x, this.playerBody.y + 0.2, this.playerBody.z) === BlockType.LADDER ||
+        this.world.getBlock(this.playerBody.x, this.playerBody.y + 1.1, this.playerBody.z) === BlockType.LADDER;
+      if (onLadder && (jumpHeld || moveForward > 0.25)) {
+        this.playerBody.vy = Math.min(4.2, this.playerBody.vy + 26 * dt);
+      } else if (this.playerBody.inWater && jumpHeld) {
         this.playerBody.vy = Math.min(4.8, this.playerBody.vy + 18 * dt);
       } else if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
         this.playerBody.vy = JUMP_VELOCITY;
@@ -2111,7 +3120,12 @@ export class GoblockEngine {
     if (breakingHeld && activeBreakTarget) {
       const def = getBlockDef(activeBreakTarget.blockId);
       if (def.breakable) {
-        const rate = this.mode === 'creative' ? 6.5 : 1 / Math.max(0.15, def.hardness);
+        const { breakTimeSec } = getMiningStats(
+          activeBreakTarget.blockId,
+          this.inventory[this.selectedSlot],
+          this.mode === 'creative',
+        );
+        const rate = 1 / Math.max(0.14, breakTimeSec);
         this.miningProgress += dt * rate;
         this.swingTimer = Math.max(this.swingTimer, 0.14);
         const clamped = Math.min(1, this.miningProgress);
@@ -2224,12 +3238,18 @@ export class GoblockEngine {
     this.cloudGroup.position.x = (this.cloudGroup.position.x + dt * 0.9) % 80;
     this.cloudGroup.position.z = Math.floor(this.playerBody.z / 40) * 40;
 
-    // Night enemy spawning & updates
+    // Animal & Hostile mob spawning + AI updates
+    this.animalSpawnTimer -= dt;
+    if (this.animalSpawnTimer <= 0) {
+      this.animalSpawnTimer = 8.0;
+      this.spawnAmbientAnimals();
+    }
     this.enemySpawnTimer -= dt;
     if (this.enemySpawnTimer <= 0) {
       this.enemySpawnTimer = 6.5;
       this.spawnNightEnemies();
     }
+    this.stepFurnaces(dt);
     this.stepEnemies(dt);
     this.stepDrops(dt);
     this.stepParticles(dt);
@@ -2255,6 +3275,29 @@ export class GoblockEngine {
 
   private emitHud() {
     const col = this.world.getColumnInfo(this.playerBody.x, this.playerBody.z);
+    let furnaceState: FurnaceState | null = null;
+    let chestSlots: (InventorySlot | null)[] | null = null;
+    if (this.activeStation) {
+      const key = editKey(this.activeStation.x, this.activeStation.y, this.activeStation.z);
+      if (this.activeStation.kind === 'furnace') {
+        const st = this.furnaces.get(key);
+        if (st) {
+          furnaceState = {
+            input: st.input ? { ...st.input } : null,
+            fuel: st.fuel ? { ...st.fuel } : null,
+            output: st.output ? { ...st.output } : null,
+            burnTime: st.burnTime,
+            burnTotal: st.burnTotal,
+            cookTime: st.cookTime,
+            cookTotal: st.cookTotal,
+          };
+        }
+      } else if (this.activeStation.kind === 'chest') {
+        const cs = this.chests.get(key);
+        if (cs) chestSlots = cs.map((s) => (s ? { ...s } : null));
+      }
+    }
+
     const snap: HudSnapshot = {
       health: Math.round(this.survival.health),
       maxHealth: MAX_HEALTH,
@@ -2280,8 +3323,16 @@ export class GoblockEngine {
       targetBlock: this.targetBlock,
       damageFlash: this.damageFlash,
       stats: { ...this.stats },
-      activeEnemies: this.enemies.length,
+      activeEnemies: this.countMobs().hostiles,
+      activeAnimals: this.countMobs().animals,
+      ridingMob:
+        this.ridingMobId !== null
+          ? (this.enemies.find((m) => m.id === this.ridingMobId)?.kind ?? null)
+          : null,
       lastSavedAt: this.lastSavedAt,
+      activeStation: this.activeStation ? { ...this.activeStation } : null,
+      furnaceState,
+      chestSlots,
     };
     this.callbacks.onHudUpdate(snap);
   }
@@ -2362,6 +3413,13 @@ export class GoblockEngine {
 
     this.keys.add(e.code);
 
+    if (e.code === 'ShiftLeft' && !e.repeat && this.ridingMobId !== null) {
+      this.ridingMobId = null;
+      this.sound.playClick();
+      this.emitHud();
+      return;
+    }
+
     if (e.code === 'Space' && !e.repeat) {
       this.jumpBufferTimer = 0.14;
       const now = performance.now();
@@ -2404,7 +3462,9 @@ export class GoblockEngine {
       this.mouseLeft = true;
       this.tryAttackEnemy();
     } else if (e.button === 2) {
-      this.tryPlaceBlock();
+      if (!this.tryInteractOrUse()) {
+        this.tryPlaceBlock();
+      }
     }
   };
 

@@ -1,6 +1,8 @@
-import { Backpack, Camera, CloudRain, Feather, Moon, Pause, Sun } from 'lucide-react';
+import { Backpack, Camera, CloudRain, Feather, Maximize2, Minimize2, Moon, Pause, Sun } from 'lucide-react';
 import { getBiomeLabel, getBlockDef, HOTBAR_SIZE } from '../game/blocks';
+import { getDurabilityRatio, getItemDef } from '../game/items';
 import { HudSnapshot } from '../game/types';
+import { getDurabilityColor } from './ItemSlot';
 import { TouchControls } from './TouchControls';
 
 interface HudProps {
@@ -8,6 +10,9 @@ interface HudProps {
   icons: Record<number, string>;
   isTouch: boolean;
   inventoryOpen: boolean;
+  isFullscreen?: boolean;
+  fullscreenNote?: string | null;
+  onToggleFullscreen?: () => void;
   onSelectSlot: (idx: number) => void;
   onOpenInventory: () => void;
   onPause: () => void;
@@ -68,6 +73,9 @@ export function Hud({
   icons,
   isTouch,
   inventoryOpen,
+  isFullscreen = false,
+  fullscreenNote = null,
+  onToggleFullscreen,
   onSelectSlot,
   onOpenInventory,
   onPause,
@@ -77,7 +85,7 @@ export function Hud({
   touchActions,
 }: HudProps) {
   const activeSlot = hud.inventory[hud.selectedSlot];
-  const activeBlockName = activeSlot ? getBlockDef(activeSlot.blockId).name : '';
+  const activeBlockName = activeSlot ? getItemDef(activeSlot.blockId).name : '';
   const lowHp = hud.mode === 'survival' && hud.health <= 6;
 
   return (
@@ -159,6 +167,23 @@ export function Hud({
               <Feather className="w-4 h-4" />
             </button>
           )}
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleFullscreen();
+              }}
+              aria-label={isFullscreen ? 'Keluar Layar Penuh' : 'Layar Penuh'}
+              title={isFullscreen ? 'Keluar Layar Penuh' : 'Layar Penuh'}
+              className={`w-9 h-9 flex items-center justify-center cursor-pointer voxel-panel ${
+                isFullscreen ? 'text-amber-300 border-amber-400/60' : 'text-slate-200 hover:text-white'
+              }`}
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          )}
           <button
             type="button"
             tabIndex={-1}
@@ -214,6 +239,22 @@ export function Hud({
         </div>
       )}
 
+      {/* Non-blocking fullscreen notification */}
+      {fullscreenNote && !inventoryOpen && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-20 pointer-events-none px-3 py-1 text-[11px] font-medium text-amber-200 voxel-panel whitespace-nowrap">
+          {fullscreenNote}
+        </div>
+      )}
+
+      {/* Riding status indicator */}
+      {hud.ridingMob === 'horse' && !inventoryOpen && (
+        <div className="fixed bottom-[134px] sm:bottom-[142px] left-1/2 -translate-x-1/2 z-20 pointer-events-none">
+          <span className="px-2.5 py-0.5 text-[11px] font-semibold text-amber-200 voxel-panel whitespace-nowrap">
+            {isTouch ? 'Menunggangi Kuda · Ketuk kuda untuk turun' : 'Menunggangi Kuda · Shift untuk turun'}
+          </span>
+        </div>
+      )}
+
       {/* Targeted block mini label above hotbar */}
       {hud.targetBlock && !inventoryOpen && (
         <div className="fixed bottom-[112px] sm:bottom-[120px] left-1/2 -translate-x-1/2 z-10 pointer-events-none flex flex-col items-center gap-1">
@@ -253,7 +294,7 @@ export function Hud({
       <div className="fixed bottom-0 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 safe-pb pointer-events-none">
         {/* Active held item name */}
         {activeBlockName && !hud.targetBlock && (
-          <span className="text-[11px] font-semibold text-slate-100/95 text-outline whitespace-nowrap">
+          <span className="mb-0.5 text-[11px] font-semibold text-slate-100/95 text-outline whitespace-nowrap">
             {activeBlockName}
           </span>
         )}
@@ -287,6 +328,8 @@ export function Hud({
             const slot = hud.inventory[i];
             const active = i === hud.selectedSlot;
             const icon = slot ? icons[slot.blockId] : null;
+            const def = slot ? getItemDef(slot.blockId) : null;
+            const durRatio = getDurabilityRatio(slot);
             return (
               <button
                 key={i}
@@ -296,7 +339,7 @@ export function Hud({
                   e.currentTarget.blur();
                   onSelectSlot(i);
                 }}
-                aria-label={`Slot ${i + 1}${slot ? `: ${getBlockDef(slot.blockId).name} (${slot.count})` : ' kosong'}`}
+                aria-label={`Slot ${i + 1}${slot && def ? `: ${def.name} (${slot.count})` : ' kosong'}`}
                 className={`relative w-9 h-9 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center cursor-pointer ${
                   active ? 'voxel-slot-active' : 'voxel-slot hover:border-slate-300/60'
                 }`}
@@ -312,14 +355,25 @@ export function Hud({
                     draggable={false}
                   />
                 )}
-                {slot && hud.mode === 'survival' && (
+                {slot && hud.mode === 'survival' && slot.count > 1 && (
                   <span className="absolute bottom-0.5 right-1 text-[10px] font-mono font-bold text-white text-outline leading-none tabular-nums">
                     {slot.count}
                   </span>
                 )}
-                {slot && hud.mode === 'creative' && (
+                {slot && hud.mode === 'creative' && !def?.maxDurability && (
                   <span className="absolute bottom-0.5 right-1 text-[10px] font-mono font-bold text-amber-300 text-outline leading-none">
                     ∞
+                  </span>
+                )}
+                {durRatio !== null && (
+                  <span className="absolute bottom-[2px] left-1 right-1 h-[3px] bg-slate-950/90 pointer-events-none">
+                    <span
+                      className="block h-full"
+                      style={{
+                        width: `${Math.max(4, Math.round(durRatio * 100))}%`,
+                        backgroundColor: getDurabilityColor(durRatio),
+                      }}
+                    />
                   </span>
                 )}
               </button>

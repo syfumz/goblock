@@ -1,4 +1,4 @@
-import { Play, Save, Settings, Home } from 'lucide-react';
+import { Play, Save, Settings, Home, Maximize2, Minimize2 } from 'lucide-react';
 import { useState } from 'react';
 import { RunStats } from '../game/types';
 
@@ -6,6 +6,9 @@ interface PauseModalProps {
   stats: RunStats;
   dayCount: number;
   lastSavedAt: number | null;
+  isFullscreen?: boolean;
+  fullscreenNote?: string | null;
+  onToggleFullscreen?: () => void;
   onResume: () => void;
   onSave: () => Promise<boolean>;
   onOpenSettings: () => void;
@@ -16,6 +19,9 @@ export function PauseModal({
   stats,
   dayCount,
   lastSavedAt,
+  isFullscreen = false,
+  fullscreenNote = null,
+  onToggleFullscreen,
   onResume,
   onSave,
   onOpenSettings,
@@ -64,6 +70,17 @@ export function PauseModal({
             <span>Simpan Dunia</span>
           </button>
 
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              className="voxel-btn flex items-center justify-center gap-2 w-full py-2.5 bg-slate-700 text-slate-100 font-semibold text-sm cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              <span>{isFullscreen ? 'Keluar Layar Penuh' : 'Mode Layar Penuh'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenSettings}
@@ -82,6 +99,10 @@ export function PauseModal({
             <span>Kembali ke Menu</span>
           </button>
         </div>
+
+        {fullscreenNote && (
+          <p className="text-center text-[11px] text-amber-300 font-medium">{fullscreenNote}</p>
+        )}
 
         {(saveMessage || lastSavedAt) && (
           <p className="text-center text-[11px] text-emerald-300 font-medium">

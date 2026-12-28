@@ -1,4 +1,4 @@
-import { Settings, Play, RotateCcw, Compass, Shield, Hammer } from 'lucide-react';
+import { Settings, Play, RotateCcw, Compass, Shield, Hammer, Maximize2, Minimize2 } from 'lucide-react';
 import { GameMode, SaveSummary } from '../game/types';
 
 interface TitleScreenProps {
@@ -9,6 +9,9 @@ interface TitleScreenProps {
   onOpenSettings: () => void;
   saveSummary: SaveSummary | null;
   isTouch: boolean;
+  isFullscreen?: boolean;
+  fullscreenNote?: string | null;
+  onToggleFullscreen?: () => void;
 }
 
 export function TitleScreen({
@@ -19,6 +22,9 @@ export function TitleScreen({
   onOpenSettings,
   saveSummary,
   isTouch,
+  isFullscreen = false,
+  fullscreenNote = null,
+  onToggleFullscreen,
 }: TitleScreenProps) {
   return (
     <div className="fixed inset-0 z-20 flex flex-col justify-between pointer-events-none safe-pt safe-pb safe-pl safe-pr">
@@ -31,21 +37,41 @@ export function TitleScreen({
         }}
       />
 
-      {/* Top row: minimal device mode note & Settings icon */}
-      <div className="flex items-center justify-between w-full">
+      {/* Top row: minimal device mode note, Fullscreen & Settings buttons */}
+      <div className="flex items-center justify-between w-full gap-2">
         <span className="text-xs font-medium tracking-wide text-slate-100/90 text-outline">
           {isTouch ? 'Mode Sentuh Aktif' : 'Keyboard & Mouse'}
         </span>
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          aria-label="Pengaturan"
-          className="pointer-events-auto flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-100 voxel-panel hover:brightness-110 transition-transform active:translate-y-0.5 cursor-pointer"
-        >
-          <Settings className="w-4 h-4" />
-          <span>Pengaturan</span>
-        </button>
+        <div className="flex items-center gap-1.5 pointer-events-auto">
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              aria-label={isFullscreen ? 'Keluar Layar Penuh' : 'Layar Penuh'}
+              title={isFullscreen ? 'Keluar Layar Penuh' : 'Layar Penuh'}
+              className="flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-slate-100 voxel-panel hover:brightness-110 transition-transform active:translate-y-0.5 cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              <span className="hidden sm:inline">{isFullscreen ? 'Keluar Penuh' : 'Layar Penuh'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            aria-label="Pengaturan"
+            className="flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-100 voxel-panel hover:brightness-110 transition-transform active:translate-y-0.5 cursor-pointer"
+          >
+            <Settings className="w-4 h-4" />
+            <span>Pengaturan</span>
+          </button>
+        </div>
       </div>
+
+      {fullscreenNote && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-3 py-1.5 text-[11px] font-medium text-amber-200 voxel-panel whitespace-nowrap">
+          {fullscreenNote}
+        </div>
+      )}
 
       {/* Center stack: Bespoke inline SVG Voxel GOBLOCK Logo + Single Focused Menu */}
       <div className="flex flex-col items-center gap-5 my-auto px-2">
@@ -158,8 +184,8 @@ export function TitleScreen({
       <div className="flex justify-center w-full">
         <p className="text-[11px] sm:text-xs font-medium text-slate-100/90 text-outline text-center tracking-wide">
           {isTouch
-            ? 'Joystick Kiri: Jalan · Geser Kanan: Kamera · Tombol: Lompat, Hancurkan, Pasang'
-            : 'WASD Jalan · Space Lompat · Shift Lari · Klik Kiri Hancurkan · Klik Kanan Pasang · E Inventory · V Kamera · Esc Pause'}
+            ? 'Joystick Kiri: Jalan · Geser Kanan: Kamera · Ketuk: Pasang/Interaksi · Tahan: Hancurkan · Tombol: Lompat'
+            : 'WASD Jalan · Space Lompat · Shift Lari/Turun · Klik Kiri Hancurkan · Klik Kanan Pasang/Interaksi · E Inventory · V Kamera · Esc Pause'}
         </p>
       </div>
     </div>

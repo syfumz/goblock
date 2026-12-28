@@ -387,6 +387,12 @@ export class WorldData {
         data[blockIndex(ox + dx, baseY + 5, oz + dz)] = BlockType.BRICKS;
       }
     }
+
+    // Starter interior workshop stations facing the doorway (+Z)
+    data[blockIndex(ox + 1, baseY + 1, oz + 1)] = BlockType.CRAFTING_TABLE;
+    data[blockIndex(ox + 2, baseY + 1, oz + 1)] = BlockType.FURNACE;
+    data[blockIndex(ox + 3, baseY + 1, oz + 1)] = BlockType.CHEST;
+    data[blockIndex(ox + 2, baseY + 2, oz + 1)] = BlockType.TORCH;
   }
 
   public getBlock(wx: number, wy: number, wz: number): BlockType {

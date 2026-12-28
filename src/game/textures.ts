@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BLOCK_DEFS, TEX } from './blocks';
-import { BlockType } from './types';
+import { ITEM_DEFS } from './items';
+import { BlockType, ItemType } from './types';
 
 export const ATLAS_GRID = 8; // 8x8 tiles
 export const TILE_PX = 16;
@@ -366,6 +367,184 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
     drawNoiseTile(ctx, tx, ty, ['#2b2c30', '#44464c', '#1c1d20', '#54575e', '#35373c'], 251);
   }
 
+  // CRAFTING TABLE TOP (classic 3x3 crafting grid inlaid on warm planks)
+  {
+    const [tx, ty] = tileCoords(TEX.CRAFTING_TABLE_TOP);
+    ctx.fillStyle = '#a67641';
+    ctx.fillRect(tx * 16, ty * 16, 16, 16);
+    ctx.fillStyle = '#634121';
+    ctx.fillRect(tx * 16, ty * 16, 16, 1);
+    ctx.fillRect(tx * 16, ty * 16 + 15, 16, 1);
+    ctx.fillRect(tx * 16, ty * 16, 1, 16);
+    ctx.fillRect(tx * 16 + 15, ty * 16, 1, 16);
+    for (let gy = 0; gy < 3; gy++) {
+      for (let gx = 0; gx < 3; gx++) {
+        ctx.fillStyle = '#c49658';
+        ctx.fillRect(tx * 16 + 2 + gx * 4, ty * 16 + 2 + gy * 4, 3, 3);
+        ctx.fillStyle = '#754d26';
+        ctx.fillRect(tx * 16 + 1 + gx * 4, ty * 16 + 1 + gy * 4, 4, 1);
+        ctx.fillRect(tx * 16 + 1 + gx * 4, ty * 16 + 1 + gy * 4, 1, 4);
+      }
+    }
+  }
+
+  // CRAFTING TABLE SIDE (wooden planks with dark framing + hanging saw)
+  {
+    const [tx, ty] = tileCoords(TEX.CRAFTING_TABLE_SIDE);
+    drawNoiseTile(ctx, tx, ty, ['#9e713c', '#8c6231', '#ad7e45'], 261);
+    ctx.fillStyle = '#5c3c1e';
+    ctx.fillRect(tx * 16, ty * 16, 16, 2);
+    ctx.fillRect(tx * 16, ty * 16 + 14, 16, 2);
+    ctx.fillStyle = '#b4bbc4'; // saw blade
+    ctx.fillRect(tx * 16 + 4, ty * 16 + 5, 8, 4);
+    ctx.fillStyle = '#6f4824'; // handle
+    ctx.fillRect(tx * 16 + 10, ty * 16 + 4, 2, 2);
+  }
+
+  // CRAFTING TABLE FRONT (hammer & pliers)
+  {
+    const [tx, ty] = tileCoords(TEX.CRAFTING_TABLE_FRONT);
+    drawNoiseTile(ctx, tx, ty, ['#a3753f', '#916634', '#b08249'], 262);
+    ctx.fillStyle = '#5c3c1e';
+    ctx.fillRect(tx * 16, ty * 16, 16, 2);
+    ctx.fillRect(tx * 16, ty * 16 + 14, 16, 2);
+    ctx.fillStyle = '#9aa1aa'; // hammer head
+    ctx.fillRect(tx * 16 + 3, ty * 16 + 4, 5, 3);
+    ctx.fillStyle = '#6f4824'; // hammer handle
+    ctx.fillRect(tx * 16 + 5, ty * 16 + 7, 1, 6);
+    ctx.fillStyle = '#707780'; // shears/pliers
+    ctx.fillRect(tx * 16 + 10, ty * 16 + 5, 3, 6);
+    ctx.fillStyle = '#b9c0c8';
+    ctx.fillRect(tx * 16 + 11, ty * 16 + 4, 1, 3);
+  }
+
+  // FURNACE TOP & SIDE (chiseled cobblestone housing)
+  const drawFurnaceShell = (tileIdx: number, seed: number) => {
+    const [tx, ty] = tileCoords(tileIdx);
+    drawNoiseTile(ctx, tx, ty, ['#6c7075', '#7b7f85', '#5e6267', '#84888e'], seed);
+    ctx.fillStyle = '#474a4f';
+    ctx.fillRect(tx * 16, ty * 16, 16, 1);
+    ctx.fillRect(tx * 16, ty * 16 + 15, 16, 1);
+    ctx.fillRect(tx * 16, ty * 16, 1, 16);
+    ctx.fillRect(tx * 16 + 15, ty * 16, 1, 16);
+  };
+  drawFurnaceShell(TEX.FURNACE_TOP, 271);
+  drawFurnaceShell(TEX.FURNACE_SIDE, 272);
+
+  // FURNACE FRONT (idle)
+  {
+    drawFurnaceShell(TEX.FURNACE_FRONT, 273);
+    const [tx, ty] = tileCoords(TEX.FURNACE_FRONT);
+    ctx.fillStyle = '#25272b'; // top firebox slit
+    ctx.fillRect(tx * 16 + 3, ty * 16 + 3, 10, 4);
+    ctx.fillStyle = '#181a1d'; // bottom hearth arch
+    ctx.fillRect(tx * 16 + 3, ty * 16 + 9, 10, 5);
+    ctx.fillStyle = '#3c3f44';
+    ctx.fillRect(tx * 16 + 2, ty * 16 + 8, 12, 1);
+  }
+
+  // FURNACE FRONT (lit — glowing embers & orange fire)
+  {
+    drawFurnaceShell(TEX.FURNACE_FRONT_LIT, 274);
+    const [tx, ty] = tileCoords(TEX.FURNACE_FRONT_LIT);
+    ctx.fillStyle = '#25272b';
+    ctx.fillRect(tx * 16 + 3, ty * 16 + 3, 10, 4);
+    ctx.fillStyle = '#ea580c'; // glowing hearth
+    ctx.fillRect(tx * 16 + 3, ty * 16 + 9, 10, 5);
+    ctx.fillStyle = '#facc15'; // flame core
+    ctx.fillRect(tx * 16 + 4, ty * 16 + 10, 8, 3);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(tx * 16 + 6, ty * 16 + 11, 4, 2);
+  }
+
+  // CHEST (warm banded wooden storage box with metal latch)
+  const drawChestBase = (tileIdx: number, seed: number) => {
+    const [tx, ty] = tileCoords(tileIdx);
+    drawNoiseTile(ctx, tx, ty, ['#9e6f31', '#ab7b3b', '#8e6128'], seed);
+    ctx.fillStyle = '#473014';
+    ctx.fillRect(tx * 16, ty * 16, 16, 1);
+    ctx.fillRect(tx * 16, ty * 16 + 15, 16, 1);
+    ctx.fillRect(tx * 16, ty * 16, 1, 16);
+    ctx.fillRect(tx * 16 + 15, ty * 16, 1, 16);
+  };
+  drawChestBase(TEX.CHEST_TOP, 281);
+  drawChestBase(TEX.CHEST_SIDE, 282);
+  {
+    drawChestBase(TEX.CHEST_FRONT, 283);
+    const [tx, ty] = tileCoords(TEX.CHEST_FRONT);
+    ctx.fillStyle = '#38240e';
+    ctx.fillRect(tx * 16, ty * 16 + 6, 16, 1);
+    ctx.fillStyle = '#d4d8dd'; // silver latch
+    ctx.fillRect(tx * 16 + 6, ty * 16 + 5, 4, 4);
+    ctx.fillStyle = '#4b5563';
+    ctx.fillRect(tx * 16 + 7, ty * 16 + 7, 2, 1);
+  }
+
+  // TORCH (cutout stick + glowing flame tip)
+  {
+    const [tx, ty] = tileCoords(TEX.TORCH);
+    ctx.fillStyle = '#7c562c';
+    ctx.fillRect(tx * 16 + 7, ty * 16 + 7, 2, 9);
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(tx * 16 + 6, ty * 16 + 4, 4, 4);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(tx * 16 + 7, ty * 16 + 3, 2, 3);
+    ctx.fillStyle = '#fefce8';
+    ctx.fillRect(tx * 16 + 7, ty * 16 + 4, 2, 1);
+  }
+
+  // LADDER (cutout wooden rails & rungs)
+  {
+    const [tx, ty] = tileCoords(TEX.LADDER);
+    ctx.fillStyle = '#8b6232';
+    ctx.fillRect(tx * 16 + 2, ty * 16, 2, 16);
+    ctx.fillRect(tx * 16 + 12, ty * 16, 2, 16);
+    for (const ry of [2, 6, 10, 14]) {
+      ctx.fillStyle = '#b08448';
+      ctx.fillRect(tx * 16 + 2, ty * 16 + ry, 12, 2);
+    }
+  }
+
+  // DOOR (wooden paneled door with iron handle)
+  {
+    const [tx, ty] = tileCoords(TEX.DOOR);
+    drawNoiseTile(ctx, tx, ty, ['#946635', '#875b2d', '#a1703c'], 291);
+    ctx.fillStyle = '#57391a';
+    ctx.fillRect(tx * 16, ty * 16, 16, 1);
+    ctx.fillRect(tx * 16, ty * 16 + 15, 16, 1);
+    ctx.fillRect(tx * 16, ty * 16, 1, 16);
+    ctx.fillRect(tx * 16 + 15, ty * 16, 1, 16);
+    // Upper window cutouts
+    ctx.clearRect(tx * 16 + 3, ty * 16 + 3, 4, 4);
+    ctx.clearRect(tx * 16 + 9, ty * 16 + 3, 4, 4);
+    ctx.fillStyle = '#cbd5e1'; // handle
+    ctx.fillRect(tx * 16 + 12, ty * 16 + 9, 2, 2);
+  }
+
+  // FENCE (cutout wooden posts & crossbars)
+  {
+    const [tx, ty] = tileCoords(TEX.FENCE);
+    ctx.fillStyle = '#b08448';
+    ctx.fillRect(tx * 16 + 6, ty * 16, 4, 16);
+    ctx.fillRect(tx * 16, ty * 16 + 4, 16, 2);
+    ctx.fillRect(tx * 16, ty * 16 + 10, 16, 2);
+    ctx.fillStyle = '#755326';
+    ctx.fillRect(tx * 16 + 6, ty * 16, 1, 16);
+  }
+
+  // TRAPDOOR (wooden grid hatch)
+  {
+    const [tx, ty] = tileCoords(TEX.TRAPDOOR);
+    ctx.fillStyle = '#9e723d';
+    ctx.fillRect(tx * 16, ty * 16, 16, 16);
+    ctx.clearRect(tx * 16 + 3, ty * 16 + 3, 4, 4);
+    ctx.clearRect(tx * 16 + 9, ty * 16 + 3, 4, 4);
+    ctx.clearRect(tx * 16 + 3, ty * 16 + 9, 4, 4);
+    ctx.clearRect(tx * 16 + 9, ty * 16 + 9, 4, 4);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(tx * 16 + 12, ty * 16 + 7, 2, 2);
+  }
+
   const texture = new THREE.CanvasTexture(canvas);
   texture.magFilter = THREE.NearestFilter;
   texture.minFilter = THREE.NearestFilter;
@@ -405,13 +584,214 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
     };
 
     // Isometric cube projection using 3 skewed affine quads
-    // Top face
+    const leftTile = def.textures.front ?? def.textures.side;
     drawTile(def.textures.top, 1.0, [0.875, -0.4375, 0.875, 0.4375, 2, 9]);
-    // Left face
-    drawTile(def.textures.side, 0.82, [0.875, 0.4375, 0, 0.9375, 2, 9]);
-    // Right face
+    drawTile(leftTile, 0.86, [0.875, 0.4375, 0, 0.9375, 2, 9]);
     drawTile(def.textures.side, 0.65, [0.875, -0.4375, 0, 0.9375, 16, 16]);
 
+    iconDataUrls[id] = iconCanvas.toDataURL('image/png');
+  }
+
+  // Generate crisp 16x16 upscaled pixel-art icons for every non-block item & tool
+  const pxCanvas = document.createElement('canvas');
+  pxCanvas.width = 16;
+  pxCanvas.height = 16;
+  const pctx = pxCanvas.getContext('2d')!;
+  pctx.imageSmoothingEnabled = false;
+
+  const p = (x: number, y: number, w: number, h: number, c: string) => {
+    pctx.fillStyle = c;
+    pctx.fillRect(x, y, w, h);
+  };
+
+  const drawToolIcon = (
+    kind: 'pickaxe' | 'axe' | 'shovel' | 'sword',
+    head: string,
+    shade: string,
+  ) => {
+    pctx.clearRect(0, 0, 16, 16);
+    const wood = '#8f6231';
+    const woodDark = '#5c3c1b';
+    if (kind === 'pickaxe') {
+      for (let i = 0; i < 8; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? wood : woodDark);
+      p(4, 2, 8, 2, head);
+      p(10, 3, 2, 2, head);
+      p(11, 5, 2, 3, shade);
+      p(12, 8, 2, 2, shade);
+      p(3, 3, 2, 2, shade);
+    } else if (kind === 'axe') {
+      for (let i = 0; i < 9; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? wood : woodDark);
+      p(6, 2, 5, 2, head);
+      p(7, 4, 5, 4, head);
+      p(10, 7, 3, 2, shade);
+      p(6, 3, 2, 2, shade);
+    } else if (kind === 'shovel') {
+      for (let i = 0; i < 8; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? wood : woodDark);
+      p(9, 2, 4, 4, head);
+      p(10, 1, 3, 2, shade);
+      p(8, 3, 2, 3, shade);
+    } else {
+      // sword
+      p(3, 11, 2, 2, woodDark);
+      p(4, 10, 2, 2, wood);
+      p(4, 8, 4, 1, shade);
+      p(6, 8, 1, 4, shade);
+      for (let i = 0; i < 7; i++) {
+        p(6 + i, 8 - i, 2, 2, head);
+        p(7 + i, 8 - i, 1, 1, shade);
+      }
+      p(12, 1, 2, 2, '#ffffff');
+    }
+  };
+
+  for (const key of Object.keys(ITEM_DEFS)) {
+    const id = Number(key) as ItemType;
+    const def = ITEM_DEFS[id];
+    pctx.clearRect(0, 0, 16, 16);
+
+    if (def.toolKind === 'pickaxe' || def.toolKind === 'axe' || def.toolKind === 'shovel' || def.toolKind === 'sword') {
+      const shade =
+        def.toolTier === 'diamond'
+          ? '#1e9aa8'
+          : def.toolTier === 'gold'
+            ? '#c99714'
+            : def.toolTier === 'iron'
+              ? '#94a3b8'
+              : def.toolTier === 'stone'
+                ? '#52525b'
+                : '#694420';
+      drawToolIcon(def.toolKind, def.mapColor, shade);
+    } else if (id === ItemType.STICK) {
+      for (let i = 0; i < 10; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? '#a67641' : '#7a5228');
+    } else if (id === ItemType.COAL) {
+      p(4, 4, 8, 8, '#1f2328');
+      p(5, 3, 6, 10, '#2c3138');
+      p(5, 5, 2, 2, '#4b5563');
+    } else if (id === ItemType.RAW_IRON || id === ItemType.RAW_GOLD) {
+      const c1 = id === ItemType.RAW_IRON ? '#d4b49a' : '#f5cf47';
+      const c2 = id === ItemType.RAW_IRON ? '#9c785c' : '#b88b16';
+      p(4, 5, 8, 6, c2);
+      p(5, 4, 6, 8, c1);
+      p(6, 5, 2, 2, '#fef9c3');
+    } else if (id === ItemType.IRON_INGOT || id === ItemType.GOLD_INGOT) {
+      const c1 = id === ItemType.IRON_INGOT ? '#e2e8f0' : '#fde047';
+      const c2 = id === ItemType.IRON_INGOT ? '#94a3b8' : '#ca8a04';
+      p(2, 8, 12, 4, c2);
+      p(4, 6, 8, 3, c1);
+      p(3, 7, 10, 2, c1);
+    } else if (id === ItemType.DIAMOND) {
+      p(5, 3, 6, 2, '#22d3ee');
+      p(3, 5, 10, 6, '#06b6d4');
+      p(5, 11, 6, 2, '#0891b2');
+      p(5, 5, 4, 3, '#a5f3fc');
+      p(6, 6, 2, 1, '#ffffff');
+    } else if (id === ItemType.BOW) {
+      p(8, 2, 2, 2, '#8c5f2f');
+      p(10, 4, 2, 3, '#8c5f2f');
+      p(11, 7, 2, 2, '#8c5f2f');
+      p(10, 9, 2, 3, '#8c5f2f');
+      p(8, 12, 2, 2, '#8c5f2f');
+      p(7, 3, 1, 10, '#e5e7eb'); // bowstring
+    } else if (id === ItemType.ARROW) {
+      for (let i = 0; i < 9; i++) p(3 + i, 12 - i, 1, 1, '#8c6231');
+      p(10, 2, 3, 2, '#cbd5e1');
+      p(11, 3, 2, 2, '#94a3b8');
+      p(2, 11, 3, 3, '#f8fafc');
+    } else if (id === ItemType.RAW_FOOD || id === ItemType.COOKED_FOOD) {
+      const meat = id === ItemType.RAW_FOOD ? '#d9534f' : '#854d27';
+      const fat = id === ItemType.RAW_FOOD ? '#fca5a5' : '#b45309';
+      p(3, 6, 10, 6, meat);
+      p(4, 5, 8, 2, fat);
+      p(10, 5, 3, 3, '#f8fafc'); // bone tip
+    } else if (id === ItemType.STRING) {
+      p(3, 6, 10, 1, '#f3f4f6');
+      p(4, 7, 2, 2, '#d1d5db');
+      p(6, 8, 6, 1, '#f3f4f6');
+      p(9, 9, 3, 2, '#d1d5db');
+    } else if (id === ItemType.FLINT) {
+      p(5, 3, 6, 10, '#334155');
+      p(4, 6, 8, 6, '#1e293b');
+      p(6, 4, 2, 3, '#64748b');
+    } else if (id === ItemType.FEATHER) {
+      for (let i = 0; i < 9; i++) p(4 + i, 12 - i, 2, 2, '#f8fafc');
+      p(3, 12, 2, 2, '#cbd5e1');
+    } else if (id === ItemType.BUCKET || id === ItemType.MILK_BUCKET) {
+      p(4, 5, 8, 8, '#cbd5e1');
+      p(5, 6, 6, 6, '#94a3b8');
+      p(5, 5, 6, 2, id === ItemType.MILK_BUCKET ? '#ffffff' : '#334155');
+      p(4, 4, 8, 1, '#e2e8f0');
+      p(6, 13, 4, 1, '#64748b');
+    } else if (id === ItemType.SHEARS) {
+      p(3, 9, 4, 4, '#ef4444');
+      p(9, 9, 4, 4, '#ef4444');
+      p(4, 10, 2, 2, '#0f172a');
+      p(10, 10, 2, 2, '#0f172a');
+      p(5, 5, 3, 5, '#cbd5e1');
+      p(8, 5, 3, 5, '#e2e8f0');
+      p(7, 7, 2, 2, '#64748b');
+    } else if (id === ItemType.WOOL) {
+      p(3, 3, 10, 10, '#f1f5f9');
+      p(4, 4, 8, 8, '#e2e8f0');
+      p(5, 5, 3, 3, '#ffffff');
+      p(9, 8, 2, 3, '#cbd5e1');
+    } else if (id === ItemType.RAW_BEEF || id === ItemType.COOKED_BEEF) {
+      const main = id === ItemType.RAW_BEEF ? '#dc2626' : '#6c3820';
+      const trim = id === ItemType.RAW_BEEF ? '#fca5a5' : '#9a5a32';
+      p(3, 5, 10, 6, main);
+      p(4, 4, 8, 2, main);
+      p(5, 6, 5, 2, trim);
+      p(9, 8, 3, 2, trim);
+    } else if (id === ItemType.LEATHER) {
+      p(3, 4, 10, 8, '#9c5a2d');
+      p(4, 3, 8, 10, '#b06a38');
+      p(5, 5, 6, 6, '#7d4420');
+    } else if (id === ItemType.RAW_PORKCHOP || id === ItemType.COOKED_PORKCHOP) {
+      const main = id === ItemType.RAW_PORKCHOP ? '#f48fa0' : '#b87246';
+      const edge = id === ItemType.RAW_PORKCHOP ? '#e06076' : '#854d27';
+      p(3, 5, 10, 7, edge);
+      p(4, 6, 8, 5, main);
+      p(5, 7, 3, 2, '#fef2f2');
+    } else if (id === ItemType.RAW_CHICKEN || id === ItemType.COOKED_CHICKEN) {
+      const main = id === ItemType.RAW_CHICKEN ? '#f3bcae' : '#c27b38';
+      p(5, 4, 7, 6, main);
+      p(4, 5, 8, 5, main);
+      p(3, 10, 3, 2, '#f8fafc');
+      p(2, 11, 2, 2, '#e2e8f0');
+    } else if (id === ItemType.EGG) {
+      p(5, 3, 6, 10, '#f3efe0');
+      p(4, 5, 8, 6, '#e7e1cb');
+      p(6, 5, 2, 3, '#ffffff');
+    } else if (id === ItemType.BONE) {
+      for (let i = 0; i < 8; i++) p(4 + i, 11 - i, 2, 2, '#e7e5e4');
+      p(3, 11, 3, 3, '#f5f5f4');
+      p(10, 3, 3, 3, '#f5f5f4');
+    } else if (id === ItemType.FISH) {
+      p(4, 6, 8, 4, '#5fa8bd');
+      p(6, 5, 4, 6, '#7bc4d9');
+      p(12, 5, 2, 6, '#48889c');
+      p(5, 7, 1, 1, '#0f172a');
+    } else if (id === ItemType.ENDER_PEARL) {
+      p(4, 4, 8, 8, '#0f766e');
+      p(5, 3, 6, 10, '#0d9488');
+      p(3, 5, 10, 6, '#0d9488');
+      p(5, 5, 3, 3, '#5eead4');
+    } else if (id === ItemType.ROTTEN_FLESH) {
+      p(3, 5, 10, 6, '#7c3f26');
+      p(4, 6, 4, 2, '#65a30d');
+      p(9, 8, 3, 2, '#451a03');
+    } else if (id === ItemType.GUNPOWDER) {
+      p(4, 7, 8, 5, '#52525b');
+      p(5, 5, 6, 3, '#71717a');
+      p(6, 8, 2, 2, '#a1a1aa');
+      p(9, 10, 2, 1, '#3f3f46');
+    } else if (id === ItemType.SPIDER_EYE) {
+      p(4, 4, 8, 8, '#881337');
+      p(5, 5, 6, 6, '#dc2626');
+      p(6, 6, 2, 2, '#fda4af');
+    }
+
+    ictx.clearRect(0, 0, 32, 32);
+    ictx.drawImage(pxCanvas, 0, 0, 32, 32);
     iconDataUrls[id] = iconCanvas.toDataURL('image/png');
   }
 

@@ -9,13 +9,20 @@ import { GoblockEngine } from './game/engine';
 import { getSaveSummary, loadSavedSettings, saveSettings } from './game/storage';
 import {
   AppScreen,
-  BlockType,
   GameMode,
   GameSettings,
   HudSnapshot,
+  InventorySlot,
   SaveSummary,
 } from './game/types';
 import { detectIsSoftwareGl, detectTouchDevice, getDefaultSettings } from './utils/device';
+import {
+  exitAppFullscreen,
+  isFullscreenActive,
+  isFullscreenSupported,
+  isPortraitViewport,
+  requestAppFullscreen,
+} from './utils/fullscreen';
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -38,9 +45,63 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [saveSummary, setSaveSummary] = useState<SaveSummary | null>(() => getSaveSummary());
   const [initError, setInitError] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => isFullscreenActive());
+  const [fullscreenSupported] = useState<boolean>(() => isFullscreenSupported());
+  const [fullscreenNote, setFullscreenNote] = useState<string | null>(null);
+  const [isPortrait, setIsPortrait] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? isPortraitViewport(window.innerWidth, window.innerHeight) : false,
+  );
+  const noteTimerRef = useRef<number | null>(null);
 
   const invOpenRef = useRef(inventoryOpen);
   invOpenRef.current = inventoryOpen;
+
+  const showFullscreenNote = useCallback((msg: string) => {
+    setFullscreenNote(msg);
+    if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
+    noteTimerRef.current = window.setTimeout(() => {
+      setFullscreenNote(null);
+      noteTimerRef.current = null;
+    }, 3600);
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(isFullscreenActive());
+    };
+    const onResize = () => {
+      setIsPortrait(isPortraitViewport(window.innerWidth, window.innerHeight));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+      if (noteTimerRef.current !== null) window.clearTimeout(noteTimerRef.current);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    if (isFullscreenActive()) {
+      const res = await exitAppFullscreen();
+      setIsFullscreen(isFullscreenActive());
+      if (res === 'denied') {
+        showFullscreenNote('Tidak dapat keluar dari layar penuh.');
+      }
+      return;
+    }
+    const res = await requestAppFullscreen();
+    setIsFullscreen(isFullscreenActive());
+    if (res === 'unsupported') {
+      showFullscreenNote('Browser ini tidak mendukung mode layar penuh otomatis.');
+    } else if (res === 'denied') {
+      showFullscreenNote('Izin layar penuh ditolak browser. Coba ketuk ulang tombol.');
+    }
+  }, [showFullscreenNote]);
 
   // Mount Three.js engine once outside React reconciliation
   useEffect(() => {
@@ -61,6 +122,9 @@ export default function App() {
           const next = !invOpenRef.current;
           setInventoryOpen(next);
           engineRef.current?.setInventoryOpen(next);
+        },
+        onStationOpen: () => {
+          setInventoryOpen(true);
         },
         onIconsReady: (map) => setIcons(map),
         onSaveComplete: () => setSaveSummary(getSaveSummary()),
@@ -149,12 +213,38 @@ export default function App() {
     engineRef.current?.selectSlot(idx);
   }, []);
 
-  const handleSwapSlots = useCallback((from: number, to: number) => {
-    engineRef.current?.swapInventorySlots(from, to);
+  const handleUpdateInventory = useCallback((next: (InventorySlot | null)[]) => {
+    engineRef.current?.setInventorySlots(next);
   }, []);
 
-  const handlePickCreative = useCallback((blockId: BlockType) => {
-    engineRef.current?.pickCreativeBlock(blockId);
+  const handleCraftFromGrid = useCallback((grid: (InventorySlot | null)[], gridSize: 2 | 3) => {
+    engineRef.current?.craftFromGrid(grid, gridSize);
+  }, []);
+
+  const handleFurnaceAction = useCallback(
+    (
+      action: 'set_input' | 'set_fuel' | 'take_output',
+      slot: InventorySlot | null,
+      nextInventory?: (InventorySlot | null)[],
+    ) => {
+      engineRef.current?.furnaceAction(action, slot, nextInventory);
+    },
+    [],
+  );
+
+  const handleChestUpdate = useCallback(
+    (nextChest: (InventorySlot | null)[], nextInventory: (InventorySlot | null)[]) => {
+      engineRef.current?.updateChest(nextChest, nextInventory);
+    },
+    [],
+  );
+
+  const handleReturnItems = useCallback((items: InventorySlot[]) => {
+    engineRef.current?.returnItemsToInventory(items);
+  }, []);
+
+  const handlePickCreative = useCallback((itemId: number) => {
+    engineRef.current?.pickCreativeBlock(itemId);
   }, []);
 
   const handleRespawn = useCallback(() => {
@@ -203,6 +293,9 @@ export default function App() {
           onOpenSettings={() => setSettingsOpen(true)}
           saveSummary={saveSummary}
           isTouch={isTouch}
+          isFullscreen={isFullscreen}
+          fullscreenNote={fullscreenNote}
+          onToggleFullscreen={handleToggleFullscreen}
         />
       )}
 
@@ -212,6 +305,9 @@ export default function App() {
           icons={icons}
           isTouch={isTouch}
           inventoryOpen={inventoryOpen}
+          isFullscreen={isFullscreen}
+          fullscreenNote={fullscreenNote}
+          onToggleFullscreen={handleToggleFullscreen}
           onSelectSlot={handleSelectSlot}
           onOpenInventory={handleToggleInventory}
           onPause={handlePause}
@@ -228,9 +324,15 @@ export default function App() {
           selectedSlot={hud.selectedSlot}
           mode={hud.mode}
           icons={icons}
-          onSwap={handleSwapSlots}
-          onSelectHotbar={handleSelectSlot}
+          activeStation={hud.activeStation}
+          furnaceState={hud.furnaceState}
+          chestSlots={hud.chestSlots}
+          onUpdateInventory={handleUpdateInventory}
+          onCraftFromGrid={handleCraftFromGrid}
+          onFurnaceAction={handleFurnaceAction}
+          onChestUpdate={handleChestUpdate}
           onPickCreative={handlePickCreative}
+          onReturnItems={handleReturnItems}
           onClose={handleCloseInventory}
         />
       )}
@@ -240,6 +342,9 @@ export default function App() {
           stats={hud.stats}
           dayCount={hud.dayCount}
           lastSavedAt={hud.lastSavedAt}
+          isFullscreen={isFullscreen}
+          fullscreenNote={fullscreenNote}
+          onToggleFullscreen={handleToggleFullscreen}
           onResume={handleResume}
           onSave={handleSave}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -261,9 +366,20 @@ export default function App() {
           settings={settings}
           isTouch={isTouch}
           isSoftwareGl={isSoftwareGl}
+          isFullscreen={isFullscreen}
+          fullscreenSupported={fullscreenSupported}
+          fullscreenNote={fullscreenNote}
+          onToggleFullscreen={handleToggleFullscreen}
           onChange={handleSettingsChange}
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+
+      {/* Non-blocking portrait orientation hint for phones */}
+      {isTouch && isPortrait && !inventoryOpen && !settingsOpen && (
+        <div className="fixed bottom-[154px] left-1/2 -translate-x-1/2 z-30 pointer-events-none px-3 py-1 text-[11px] font-medium text-sky-100 voxel-panel whitespace-nowrap">
+          Putar HP ke posisi horizontal untuk pandangan terbaik
+        </div>
       )}
     </main>
   );

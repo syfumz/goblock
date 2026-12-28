@@ -192,6 +192,72 @@ export class SoundEngine {
     this.playTone(620, 420, 0.04, 'triangle', 0.05);
   }
 
+  public playAnimalSound(kind: string) {
+    const j = 0.92 + Math.random() * 0.16;
+    switch (kind) {
+      case 'cow':
+        this.playTone(135 * j, 95 * j, 0.42, 'sawtooth', 0.06);
+        break;
+      case 'pig':
+        this.playTone(290 * j, 190 * j, 0.14, 'triangle', 0.08);
+        break;
+      case 'sheep':
+        this.playTone(260 * j, 210 * j, 0.28, 'sawtooth', 0.05);
+        break;
+      case 'chicken':
+        this.playTone(680 * j, 920 * j, 0.07, 'square', 0.04);
+        break;
+      case 'horse':
+        this.playTone(460 * j, 310 * j, 0.28, 'triangle', 0.07);
+        break;
+      case 'wolf':
+        this.playTone(320 * j, 160 * j, 0.16, 'sawtooth', 0.07);
+        break;
+      case 'cat':
+        this.playTone(580 * j, 420 * j, 0.2, 'sine', 0.06);
+        break;
+      case 'rabbit':
+        this.playTone(760 * j, 980 * j, 0.06, 'sine', 0.04);
+        break;
+    }
+  }
+
+  public playHostileSound(kind: string) {
+    const j = 0.9 + Math.random() * 0.2;
+    switch (kind) {
+      case 'zombie':
+        this.playTone(125 * j, 75 * j, 0.34, 'sawtooth', 0.07);
+        break;
+      case 'skeleton':
+        this.playNoiseBurst(1800 * j, 0.08, 0.09, 2.0);
+        break;
+      case 'creeper':
+        this.playNoiseBurst(2600 * j, 0.48, 0.14, 1.5);
+        break;
+      case 'spider':
+        this.playNoiseBurst(3200 * j, 0.14, 0.08, 2.4);
+        break;
+      case 'enderman':
+        this.playTone(190 * j, 520 * j, 0.26, 'sine', 0.09);
+        break;
+    }
+  }
+
+  public playExplosion() {
+    this.playNoiseBurst(280, 0.55, 0.36, 0.6);
+    this.playTone(120, 42, 0.45, 'sawtooth', 0.22);
+  }
+
+  public playShear() {
+    this.playNoiseBurst(2900, 0.09, 0.14, 2.8);
+    this.playTone(720, 480, 0.05, 'triangle', 0.05);
+  }
+
+  public playMilk() {
+    this.playNoiseBurst(920, 0.18, 0.1, 1.4);
+    this.playTone(340, 260, 0.12, 'sine', 0.07);
+  }
+
   public dispose() {
     try {
       this.rainSource?.stop();

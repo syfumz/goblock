@@ -1,17 +1,70 @@
-import { useState } from 'react';
-import { X } from 'lucide-react';
-import { CREATIVE_PALETTE, getBlockDef, HOTBAR_SIZE, INVENTORY_SIZE } from '../game/blocks';
-import { BlockType, GameMode, InventorySlot } from '../game/types';
+import { useMemo, useState } from 'react';
+import { BookOpen, Flame, X } from 'lucide-react';
+import { HOTBAR_SIZE, INVENTORY_SIZE } from '../game/blocks';
+import {
+  autoFillRecipeToGrid,
+  canFitRecipeInGrid,
+  canPlayerCraftRecipe,
+  consumeCraftingGrid,
+  CRAFTING_RECIPES,
+  CraftingRecipe,
+  getCraftingOutputSlot,
+  matchCraftingRecipe,
+} from '../game/crafting';
+import { ALL_CREATIVE_ITEMS, getItemDef, getMaxStackSize } from '../game/items';
+import { ActiveStation, FurnaceState, GameMode, InventorySlot } from '../game/types';
+import { decodeSlotAddr, ItemSlot, SlotAddress } from './ItemSlot';
 
 interface InventoryModalProps {
   inventory: (InventorySlot | null)[];
   selectedSlot: number;
   mode: GameMode;
   icons: Record<number, string>;
-  onSwap: (from: number, to: number) => void;
-  onSelectHotbar: (idx: number) => void;
-  onPickCreative: (blockId: BlockType) => void;
+  activeStation: ActiveStation | null;
+  furnaceState: FurnaceState | null;
+  chestSlots: (InventorySlot | null)[] | null;
+  onUpdateInventory: (next: (InventorySlot | null)[]) => void;
+  onCraftFromGrid: (
+    grid: (InventorySlot | null)[],
+    gridSize: 2 | 3,
+    nextInventory?: (InventorySlot | null)[],
+  ) => void;
+  onFurnaceAction: (
+    action: 'set_input' | 'set_fuel' | 'take_output',
+    slot: InventorySlot | null,
+    nextInventory?: (InventorySlot | null)[],
+  ) => void;
+  onChestUpdate: (nextChest: (InventorySlot | null)[], nextInventory: (InventorySlot | null)[]) => void;
+  onPickCreative: (itemId: number) => void;
+  onReturnItems: (items: InventorySlot[]) => void;
   onClose: () => void;
+}
+
+function cloneSlots(arr: (InventorySlot | null)[]): (InventorySlot | null)[] {
+  return arr.map((s) => (s ? { ...s } : null));
+}
+
+function mergeTwoSlots(
+  src: InventorySlot,
+  dst: InventorySlot | null,
+): { src: InventorySlot | null; dst: InventorySlot } {
+  const maxStack = getMaxStackSize(src.blockId);
+  if (
+    dst &&
+    dst.blockId === src.blockId &&
+    maxStack > 1 &&
+    !src.durability &&
+    !dst.durability &&
+    dst.count < maxStack
+  ) {
+    const move = Math.min(maxStack - dst.count, src.count);
+    const rem = src.count - move;
+    return {
+      src: rem > 0 ? { ...src, count: rem } : null,
+      dst: { ...dst, count: dst.count + move },
+    };
+  }
+  return { src: dst ? { ...dst } : null, dst: { ...src } };
 }
 
 export function InventoryModal({
@@ -19,158 +72,501 @@ export function InventoryModal({
   selectedSlot,
   mode,
   icons,
-  onSwap,
-  onSelectHotbar,
+  activeStation,
+  furnaceState,
+  chestSlots,
+  onUpdateInventory,
+  onCraftFromGrid,
+  onFurnaceAction,
+  onChestUpdate,
   onPickCreative,
+  onReturnItems,
   onClose,
 }: InventoryModalProps) {
-  const [pickedSlot, setPickedSlot] = useState<number | null>(null);
-  const [dragFromSlot, setDragFromSlot] = useState<number | null>(null);
-  const [dragOverSlot, setDragOverSlot] = useState<number | null>(null);
-  const [hoveredName, setHoveredName] = useState<string>('');
+  const isCraftingTable = activeStation?.kind === 'crafting';
+  const isFurnace = activeStation?.kind === 'furnace';
+  const isChest = activeStation?.kind === 'chest';
+  const gridSize: 2 | 3 = isCraftingTable ? 3 : 2;
 
-  const handleSlotClick = (idx: number) => {
-    if (pickedSlot === null) {
-      if (inventory[idx]) {
-        setPickedSlot(idx);
-      } else if (idx < HOTBAR_SIZE) {
-        onSelectHotbar(idx);
+  const [craftGrid, setCraftGrid] = useState<(InventorySlot | null)[]>(() =>
+    Array.from({ length: gridSize * gridSize }, () => null),
+  );
+  const [picked, setPicked] = useState<SlotAddress | null>(null);
+  const [dragFrom, setDragFrom] = useState<SlotAddress | null>(null);
+  const [hoveredName, setHoveredName] = useState<string>('');
+  const [showRecipes, setShowRecipes] = useState<boolean>(isCraftingTable);
+
+  const craftOutput = useMemo(
+    () => getCraftingOutputSlot(craftGrid, gridSize),
+    [craftGrid, gridSize],
+  );
+  const matchedRecipe = useMemo(
+    () => matchCraftingRecipe(craftGrid, gridSize),
+    [craftGrid, gridSize],
+  );
+
+  const availableRecipes = useMemo(
+    () => CRAFTING_RECIPES.filter((r) => canFitRecipeInGrid(r, gridSize)),
+    [gridSize],
+  );
+
+  const getSlotByAddr = (addr: SlotAddress): InventorySlot | null => {
+    if (addr.area === 'inv') return inventory[addr.index] ?? null;
+    if (addr.area === 'craft') return craftGrid[addr.index] ?? null;
+    if (addr.area === 'furnace_input') return furnaceState?.input ?? null;
+    if (addr.area === 'furnace_fuel') return furnaceState?.fuel ?? null;
+    if (addr.area === 'furnace_output') return furnaceState?.output ?? null;
+    if (addr.area === 'chest') return chestSlots?.[addr.index] ?? null;
+    return null;
+  };
+
+  const handleCloseClean = () => {
+    const leftovers = craftGrid.filter((s): s is InventorySlot => !!s && s.count > 0);
+    if (leftovers.length > 0) {
+      onReturnItems(leftovers);
+    }
+    onClose();
+  };
+
+  const performTransfer = (from: SlotAddress, to: SlotAddress) => {
+    if (from.area === to.area && from.index === to.index) return;
+    if (to.area === 'furnace_output') return;
+
+    const src = getSlotByAddr(from);
+    if (!src) return;
+
+    // Furnace output -> inventory
+    if (from.area === 'furnace_output') {
+      if (to.area === 'inv') {
+        const nextInv = cloneSlots(inventory);
+        const dst = nextInv[to.index];
+        const merged = mergeTwoSlots(src, dst);
+        if (!merged.src) {
+          nextInv[to.index] = merged.dst;
+          onFurnaceAction('take_output', null, nextInv);
+        } else if (!dst || dst.blockId !== src.blockId) {
+          return;
+        } else {
+          nextInv[to.index] = merged.dst;
+          onFurnaceAction('take_output', merged.src, nextInv);
+        }
       }
       return;
     }
 
-    if (pickedSlot === idx) {
-      setPickedSlot(null);
+    // Inv <-> Inv
+    if (from.area === 'inv' && to.area === 'inv') {
+      const next = cloneSlots(inventory);
+      const res = mergeTwoSlots(src, next[to.index]);
+      next[from.index] = res.src;
+      next[to.index] = res.dst;
+      onUpdateInventory(next);
       return;
     }
 
-    onSwap(pickedSlot, idx);
-    setPickedSlot(null);
+    // Craft <-> Craft
+    if (from.area === 'craft' && to.area === 'craft') {
+      const next = cloneSlots(craftGrid);
+      const res = mergeTwoSlots(src, next[to.index]);
+      next[from.index] = res.src;
+      next[to.index] = res.dst;
+      setCraftGrid(next);
+      return;
+    }
+
+    // Inv -> Craft
+    if (from.area === 'inv' && to.area === 'craft') {
+      const nextInv = cloneSlots(inventory);
+      const nextCraft = cloneSlots(craftGrid);
+      const res = mergeTwoSlots(src, nextCraft[to.index]);
+      nextInv[from.index] = res.src;
+      nextCraft[to.index] = res.dst;
+      onUpdateInventory(nextInv);
+      setCraftGrid(nextCraft);
+      return;
+    }
+
+    // Craft -> Inv
+    if (from.area === 'craft' && to.area === 'inv') {
+      const nextInv = cloneSlots(inventory);
+      const nextCraft = cloneSlots(craftGrid);
+      const res = mergeTwoSlots(src, nextInv[to.index]);
+      nextCraft[from.index] = res.src;
+      nextInv[to.index] = res.dst;
+      setCraftGrid(nextCraft);
+      onUpdateInventory(nextInv);
+      return;
+    }
+
+    // Inv -> Furnace input / fuel
+    if (from.area === 'inv' && (to.area === 'furnace_input' || to.area === 'furnace_fuel')) {
+      const nextInv = cloneSlots(inventory);
+      const curDst = to.area === 'furnace_input' ? furnaceState?.input ?? null : furnaceState?.fuel ?? null;
+      const res = mergeTwoSlots(src, curDst);
+      nextInv[from.index] = res.src;
+      onFurnaceAction(to.area === 'furnace_input' ? 'set_input' : 'set_fuel', res.dst, nextInv);
+      return;
+    }
+
+    // Furnace input / fuel -> Inv
+    if ((from.area === 'furnace_input' || from.area === 'furnace_fuel') && to.area === 'inv') {
+      const nextInv = cloneSlots(inventory);
+      const res = mergeTwoSlots(src, nextInv[to.index]);
+      nextInv[to.index] = res.dst;
+      onFurnaceAction(from.area === 'furnace_input' ? 'set_input' : 'set_fuel', res.src, nextInv);
+      return;
+    }
+
+    // Chest <-> Inv
+    if (chestSlots) {
+      if (from.area === 'inv' && to.area === 'chest') {
+        const nextInv = cloneSlots(inventory);
+        const nextChest = cloneSlots(chestSlots);
+        const res = mergeTwoSlots(src, nextChest[to.index]);
+        nextInv[from.index] = res.src;
+        nextChest[to.index] = res.dst;
+        onChestUpdate(nextChest, nextInv);
+      } else if (from.area === 'chest' && to.area === 'inv') {
+        const nextInv = cloneSlots(inventory);
+        const nextChest = cloneSlots(chestSlots);
+        const res = mergeTwoSlots(src, nextInv[to.index]);
+        nextChest[from.index] = res.src;
+        nextInv[to.index] = res.dst;
+        onChestUpdate(nextChest, nextInv);
+      } else if (from.area === 'chest' && to.area === 'chest') {
+        const nextChest = cloneSlots(chestSlots);
+        const res = mergeTwoSlots(src, nextChest[to.index]);
+        nextChest[from.index] = res.src;
+        nextChest[to.index] = res.dst;
+        onChestUpdate(nextChest, inventory);
+      }
+    }
   };
 
-  const renderSlot = (idx: number) => {
-    const slot = inventory[idx];
-    const isPicked = pickedSlot === idx;
-    const isActiveHotbar = idx < HOTBAR_SIZE && idx === selectedSlot;
-    const icon = slot ? icons[slot.blockId] : null;
-    const label = slot ? getBlockDef(slot.blockId).name : 'Kosong';
+  const handleSlotClick = (addr: SlotAddress) => {
+    // Clicking crafting output crafts 1 batch immediately into player's inventory!
+    if (addr.area === 'furnace_output') {
+      if (!furnaceState?.output) return;
+      onFurnaceAction('take_output', null);
+      return;
+    }
 
-    const isDragOver = dragOverSlot === idx && dragFromSlot !== idx;
+    if (picked === null) {
+      const s = getSlotByAddr(addr);
+      if (s) setPicked(addr);
+      return;
+    }
 
-    return (
-      <button
-        key={idx}
-        type="button"
-        draggable={!!slot}
-        onDragStart={(e) => {
-          if (!slot) {
-            e.preventDefault();
-            return;
-          }
-          setDragFromSlot(idx);
-          setPickedSlot(null);
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('text/plain', String(idx));
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
-          if (dragOverSlot !== idx) setDragOverSlot(idx);
-        }}
-        onDragLeave={() => {
-          if (dragOverSlot === idx) setDragOverSlot(null);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          const raw = e.dataTransfer.getData('text/plain');
-          const from = dragFromSlot !== null ? dragFromSlot : Number(raw);
-          setDragFromSlot(null);
-          setDragOverSlot(null);
-          if (Number.isInteger(from) && from >= 0 && from < INVENTORY_SIZE && from !== idx) {
-            onSwap(from, idx);
-          }
-        }}
-        onDragEnd={() => {
-          setDragFromSlot(null);
-          setDragOverSlot(null);
-        }}
-        onClick={() => handleSlotClick(idx)}
-        onMouseEnter={() => setHoveredName(slot ? `${label} (${mode === 'creative' ? '∞' : slot.count})` : '')}
-        aria-label={`Slot inventory ${idx + 1}: ${label}`}
-        className={`relative w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center cursor-pointer transition-colors ${
-          isPicked
-            ? 'bg-amber-500/30 border-2 border-amber-300'
-            : isDragOver
-              ? 'bg-emerald-500/25 border-2 border-emerald-300'
-              : isActiveHotbar
-                ? 'voxel-slot-active'
-                : 'voxel-slot hover:border-slate-300/70'
-        }`}
-      >
-        {icon && (
-          <img src={icon} alt="" className="w-8 h-8 pixelated pointer-events-none" draggable={false} />
-        )}
-        {slot && (
-          <span className="absolute bottom-0.5 right-1 text-[10px] font-mono font-bold text-white text-outline tabular-nums">
-            {mode === 'creative' ? '∞' : slot.count}
-          </span>
-        )}
-      </button>
-    );
+    if (picked.area === addr.area && picked.index === addr.index) {
+      setPicked(null);
+      return;
+    }
+
+    performTransfer(picked, addr);
+    setPicked(null);
   };
+
+  const handleCraftOutputClick = () => {
+    if (!craftOutput || !matchedRecipe) return;
+    // Place crafted output directly into player's unified inventory, consuming 1 per cell
+    const nextCraft = consumeCraftingGrid(craftGrid);
+    onCraftFromGrid(craftGrid, gridSize);
+    setCraftGrid(nextCraft);
+    setPicked(null);
+  };
+
+  const handleRecipeClick = (recipe: CraftingRecipe) => {
+    const filled = autoFillRecipeToGrid(recipe, inventory, craftGrid, gridSize);
+    if (!filled) return;
+    onUpdateInventory(filled.inventory);
+    setCraftGrid(filled.grid);
+    setPicked(null);
+  };
+
+  const handleDropSlot = (target: SlotAddress, raw: string) => {
+    const decoded = dragFrom ?? decodeSlotAddr(raw);
+    setDragFrom(null);
+    if (!decoded) return;
+    performTransfer(decoded, target);
+    setPicked(null);
+  };
+
+  const burnRatio =
+    furnaceState && furnaceState.burnTotal > 0
+      ? Math.max(0, Math.min(1, furnaceState.burnTime / furnaceState.burnTotal))
+      : 0;
+  const cookRatio =
+    furnaceState && furnaceState.cookTotal > 0
+      ? Math.max(0, Math.min(1, furnaceState.cookTime / furnaceState.cookTotal))
+      : 0;
+
+  const title = isCraftingTable
+    ? 'Meja Kerajinan (3×3)'
+    : isFurnace
+      ? 'Tungku Peleburan'
+      : isChest
+        ? 'Peti Penyimpanan'
+        : 'Inventory & Kerajinan';
 
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center p-4"
-      style={{ backgroundColor: 'rgba(8, 12, 20, 0.72)' }}
+      className="fixed inset-0 z-30 flex items-center justify-center p-2 sm:p-4"
+      style={{ backgroundColor: 'rgba(8, 12, 20, 0.76)' }}
       role="dialog"
       aria-modal="true"
-      aria-label="Inventory"
+      aria-label={title}
     >
-      <div className="voxel-panel w-full max-w-[540px] max-h-[90vh] overflow-y-auto p-4 sm:p-5 flex flex-col gap-4">
+      <div
+        className={`voxel-panel w-full ${
+          showRecipes ? 'max-w-[680px]' : 'max-w-[520px]'
+        } max-h-[92vh] overflow-y-auto p-3.5 sm:p-5 flex flex-col gap-3`}
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="font-display font-bold text-xl text-white tracking-wide">Inventory</h2>
-            <p className="text-xs text-slate-300">
-              {pickedSlot !== null
-                ? `Memindahkan ${getBlockDef(inventory[pickedSlot]?.blockId ?? 0).name} — ketuk slot tujuan`
-                : hoveredName || 'Seret atau ketuk item untuk memindahkan antar slot'}
+            <h2 className="font-display font-bold text-lg sm:text-xl text-white tracking-wide">{title}</h2>
+            <p className="text-[11px] sm:text-xs text-slate-300">
+              {picked
+                ? `Memindahkan ${getItemDef(getSlotByAddr(picked)?.blockId ?? 0).name} — ketuk slot tujuan`
+                : hoveredName || 'Seret (PC) atau ketuk (HP) item untuk memindahkan antar slot'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Tutup Inventory"
-            className="w-9 h-9 flex items-center justify-center text-slate-200 hover:text-white voxel-slot cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {!isFurnace && !isChest && (
+              <button
+                type="button"
+                onClick={() => setShowRecipes((v) => !v)}
+                className={`h-9 px-2.5 flex items-center gap-1.5 text-xs font-semibold cursor-pointer ${
+                  showRecipes
+                    ? 'bg-emerald-700 border-2 border-emerald-400 text-white'
+                    : 'voxel-slot text-slate-200 hover:text-white'
+                }`}
+              >
+                <BookOpen className="w-4 h-4" />
+                <span className="hidden sm:inline">Resep</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleCloseClean}
+              aria-label="Tutup"
+              className="w-9 h-9 flex items-center justify-center text-slate-200 hover:text-white voxel-slot cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {/* Creative Block Catalog */}
-        {mode === 'creative' && (
-          <div className="flex flex-col gap-2">
+        {/* Top Station Panel */}
+        {isFurnace && furnaceState && (
+          <div className="flex items-center justify-center gap-4 sm:gap-6 py-3 px-2 bg-slate-950/45 border border-white/10">
+            <div className="flex flex-col items-center gap-2">
+              <div className="flex flex-col items-center gap-1">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wide">Bahan</span>
+                <ItemSlot
+                  slot={furnaceState.input}
+                  icon={furnaceState.input ? icons[furnaceState.input.blockId] : undefined}
+                  mode={mode}
+                  address={{ area: 'furnace_input', index: 0 }}
+                  selected={picked?.area === 'furnace_input'}
+                  hintLabel="Bijih / Daging Mentah / Pasir"
+                  onClickSlot={handleSlotClick}
+                  onDragStartSlot={setDragFrom}
+                  onDropSlot={handleDropSlot}
+                  onHoverSlot={setHoveredName}
+                />
+              </div>
+
+              {/* Animated fire indicator */}
+              <div className="relative w-7 h-7 flex items-center justify-center" title="Api tungku">
+                <Flame className="w-6 h-6 text-slate-700" />
+                {burnRatio > 0 && (
+                  <div
+                    className="absolute inset-x-0 bottom-0 overflow-hidden flex items-end justify-center"
+                    style={{ height: `${Math.max(20, Math.round(burnRatio * 100))}%` }}
+                  >
+                    <Flame className="w-6 h-6 text-amber-400 fill-orange-500 animate-pulse shrink-0" />
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col items-center gap-1">
+                <ItemSlot
+                  slot={furnaceState.fuel}
+                  icon={furnaceState.fuel ? icons[furnaceState.fuel.blockId] : undefined}
+                  mode={mode}
+                  address={{ area: 'furnace_fuel', index: 0 }}
+                  selected={picked?.area === 'furnace_fuel'}
+                  hintLabel="Bahan Bakar (Batu Bara / Kayu / Tongkat)"
+                  onClickSlot={handleSlotClick}
+                  onDragStartSlot={setDragFrom}
+                  onDropSlot={handleDropSlot}
+                  onHoverSlot={setHoveredName}
+                />
+                <span className="text-[10px] text-slate-400 uppercase tracking-wide">Bakar</span>
+              </div>
+            </div>
+
+            {/* Animated smelting progress arrow */}
+            <div className="w-16 sm:w-24 flex flex-col items-center gap-1">
+              <div className="w-full h-3 bg-slate-900 border border-white/15 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-amber-500 to-yellow-300 transition-all duration-100"
+                  style={{ width: `${Math.round(cookRatio * 100)}%` }}
+                />
+              </div>
+              <span className="text-[10px] font-mono text-amber-300 tabular-nums">
+                {burnRatio > 0 ? `${Math.round(cookRatio * 100)}%` : 'Padam'}
+              </span>
+            </div>
+
+            <div className="flex flex-col items-center gap-1">
+              <span className="text-[10px] text-amber-300 uppercase tracking-wide">Hasil</span>
+              <ItemSlot
+                slot={furnaceState.output}
+                icon={furnaceState.output ? icons[furnaceState.output.blockId] : undefined}
+                mode={mode}
+                address={{ area: 'furnace_output', index: 0 }}
+                readOnlyOutput
+                sizeClass="w-12 h-12 sm:w-14 sm:h-14"
+                hintLabel="Ketuk untuk mengambil hasil peleburan"
+                onClickSlot={handleSlotClick}
+                onHoverSlot={setHoveredName}
+              />
+            </div>
+          </div>
+        )}
+
+        {isChest && chestSlots && (
+          <div className="flex flex-col gap-1.5">
+            <h3 className="text-xs font-semibold text-amber-300 tracking-wide">Isi Peti (27 Slot)</h3>
+            <div className="grid grid-cols-9 gap-1 sm:gap-1.5 justify-items-center">
+              {chestSlots.map((slot, idx) => (
+                <ItemSlot
+                  key={`c-${idx}`}
+                  slot={slot}
+                  icon={slot ? icons[slot.blockId] : undefined}
+                  mode={mode}
+                  address={{ area: 'chest', index: idx }}
+                  selected={picked?.area === 'chest' && picked.index === idx}
+                  onClickSlot={handleSlotClick}
+                  onDragStartSlot={setDragFrom}
+                  onDropSlot={handleDropSlot}
+                  onHoverSlot={setHoveredName}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {!isFurnace && !isChest && (
+          <div className="flex flex-col md:flex-row gap-3 items-stretch">
+            {/* Crafting Grid (2x2 in Inventory, 3x3 in Crafting Table) */}
+            <div className="flex-1 flex items-center justify-center gap-3 sm:gap-5 p-3 bg-slate-950/45 border border-white/10">
+              <div
+                className={`grid gap-1 sm:gap-1.5 ${gridSize === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}
+                aria-label={`Grid kerajinan ${gridSize}x${gridSize}`}
+              >
+                {craftGrid.map((slot, idx) => (
+                  <ItemSlot
+                    key={`cr-${idx}`}
+                    slot={slot}
+                    icon={slot ? icons[slot.blockId] : undefined}
+                    mode={mode}
+                    address={{ area: 'craft', index: idx }}
+                    selected={picked?.area === 'craft' && picked.index === idx}
+                    onClickSlot={handleSlotClick}
+                    onDragStartSlot={setDragFrom}
+                    onDropSlot={handleDropSlot}
+                    onHoverSlot={setHoveredName}
+                  />
+                ))}
+              </div>
+
+              <span className="text-xl font-bold text-slate-300" aria-hidden="true">→</span>
+
+              <div className="flex flex-col items-center gap-1">
+                <span className="text-[10px] text-amber-300 uppercase tracking-wide">Hasil</span>
+                <ItemSlot
+                  slot={craftOutput}
+                  icon={craftOutput ? icons[craftOutput.blockId] : undefined}
+                  mode={mode}
+                  address={{ area: 'furnace_output', index: 99 }}
+                  readOnlyOutput
+                  sizeClass="w-12 h-12 sm:w-14 sm:h-14"
+                  hintLabel={matchedRecipe ? `Klik untuk membuat ${matchedRecipe.label}` : 'Susun resep'}
+                  onClickSlot={handleCraftOutputClick}
+                  onHoverSlot={setHoveredName}
+                />
+              </div>
+            </div>
+
+            {/* Recipe Book (Quick-fill directly into grid) */}
+            {showRecipes && (
+              <div className="w-full md:w-[270px] max-h-[168px] md:max-h-[190px] overflow-y-auto p-2 bg-slate-950/55 border border-white/10 flex flex-col gap-1">
+                <span className="text-[10px] font-semibold text-emerald-300 uppercase tracking-wide px-1">
+                  Buku Resep ({availableRecipes.length})
+                </span>
+                <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-4 gap-1">
+                  {availableRecipes.map((r) => {
+                    const craftable = canPlayerCraftRecipe(r, inventory, gridSize);
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => handleRecipeClick(r)}
+                        disabled={!craftable}
+                        title={craftable ? `Buat ${r.label} (×${r.outputCount})` : `${r.label} — bahan kurang`}
+                        aria-label={`Resep ${r.label}`}
+                        className={`relative h-10 flex items-center justify-center border ${
+                          craftable
+                            ? 'bg-emerald-900/50 border-emerald-400/70 cursor-pointer hover:bg-emerald-800/70'
+                            : 'bg-slate-900/40 border-slate-700/60 opacity-45 cursor-not-allowed'
+                        }`}
+                      >
+                        <img
+                          src={icons[r.outputId]}
+                          alt=""
+                          className="w-7 h-7 pixelated pointer-events-none"
+                          draggable={false}
+                        />
+                        {r.outputCount > 1 && (
+                          <span className="absolute bottom-0 right-0.5 text-[9px] font-mono font-bold text-white text-outline">
+                            {r.outputCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Creative Item Catalog */}
+        {mode === 'creative' && !isFurnace && !isChest && (
+          <div className="flex flex-col gap-1.5">
             <h3 className="text-xs font-semibold text-amber-300 tracking-wide">
-              Katalog Blok Creative (Klik untuk taruh di slot hotbar aktif)
+              Katalog Creative ({ALL_CREATIVE_ITEMS.length} item · gulir ke bawah)
             </h3>
-            <div className="grid grid-cols-6 sm:grid-cols-9 gap-1.5">
-              {CREATIVE_PALETTE.map((blockId) => {
-                const def = getBlockDef(blockId);
+            <div className="grid grid-cols-9 sm:grid-cols-10 gap-1 max-h-[192px] overflow-y-auto p-1.5 bg-slate-950/35 border border-white/10 justify-items-center">
+              {ALL_CREATIVE_ITEMS.map((itemId) => {
+                const def = getItemDef(itemId);
                 return (
                   <button
-                    key={blockId}
+                    key={itemId}
                     type="button"
-                    onClick={() => onPickCreative(blockId)}
+                    onClick={() => onPickCreative(itemId)}
                     onMouseEnter={() => setHoveredName(def.name)}
                     title={def.name}
                     aria-label={`Ambil ${def.name}`}
-                    className="w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center voxel-slot hover:border-amber-300 cursor-pointer"
+                    className="w-9 h-9 flex items-center justify-center voxel-slot hover:border-amber-300 cursor-pointer"
                   >
                     <img
-                      src={icons[blockId]}
+                      src={icons[itemId]}
                       alt=""
-                      className="w-8 h-8 pixelated pointer-events-none"
+                      className="w-7 h-7 pixelated pointer-events-none"
                       draggable={false}
                     />
                   </button>
@@ -180,19 +576,57 @@ export function InventoryModal({
           </div>
         )}
 
-        {/* Backpack (slots 9..35) */}
-        <div className="flex flex-col gap-2">
-          <h3 className="text-xs font-semibold text-slate-300 tracking-wide">Tas Material</h3>
-          <div className="grid grid-cols-6 sm:grid-cols-9 gap-1.5">
-            {Array.from({ length: INVENTORY_SIZE - HOTBAR_SIZE }, (_, i) => renderSlot(HOTBAR_SIZE + i))}
+        {/* Unified Backpack (slots 9..35) */}
+        <div className="flex flex-col items-center gap-1.5">
+          <h3 className="text-xs font-semibold text-slate-300 tracking-wide w-full max-w-[448px]">
+            Tas Material
+          </h3>
+          <div className="grid grid-cols-9 gap-1 sm:gap-1.5 w-fit">
+            {Array.from({ length: INVENTORY_SIZE - HOTBAR_SIZE }, (_, i) => {
+              const idx = HOTBAR_SIZE + i;
+              const slot = inventory[idx];
+              return (
+                <ItemSlot
+                  key={`b-${idx}`}
+                  slot={slot}
+                  icon={slot ? icons[slot.blockId] : undefined}
+                  mode={mode}
+                  address={{ area: 'inv', index: idx }}
+                  selected={picked?.area === 'inv' && picked.index === idx}
+                  onClickSlot={handleSlotClick}
+                  onDragStartSlot={setDragFrom}
+                  onDropSlot={handleDropSlot}
+                  onHoverSlot={setHoveredName}
+                />
+              );
+            })}
           </div>
         </div>
 
-        {/* Hotbar (slots 0..8) */}
-        <div className="flex flex-col gap-2 pt-2 border-t border-white/10">
-          <h3 className="text-xs font-semibold text-emerald-300 tracking-wide">Hotbar (1–9)</h3>
-          <div className="grid grid-cols-6 sm:grid-cols-9 gap-1.5">
-            {Array.from({ length: HOTBAR_SIZE }, (_, i) => renderSlot(i))}
+        {/* Unified Hotbar (slots 0..8) */}
+        <div className="flex flex-col items-center gap-1.5 pt-2 border-t border-white/10">
+          <h3 className="text-xs font-semibold text-emerald-300 tracking-wide w-full max-w-[448px]">
+            Hotbar (1–9)
+          </h3>
+          <div className="grid grid-cols-9 gap-1 sm:gap-1.5 w-fit">
+            {Array.from({ length: HOTBAR_SIZE }, (_, idx) => {
+              const slot = inventory[idx];
+              return (
+                <ItemSlot
+                  key={`h-${idx}`}
+                  slot={slot}
+                  icon={slot ? icons[slot.blockId] : undefined}
+                  mode={mode}
+                  address={{ area: 'inv', index: idx }}
+                  selected={picked?.area === 'inv' && picked.index === idx}
+                  dragOver={idx === selectedSlot && picked === null}
+                  onClickSlot={handleSlotClick}
+                  onDragStartSlot={setDragFrom}
+                  onDropSlot={handleDropSlot}
+                  onHoverSlot={setHoveredName}
+                />
+              );
+            })}
           </div>
         </div>
       </div>

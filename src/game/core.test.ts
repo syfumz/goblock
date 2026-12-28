@@ -3,11 +3,36 @@ import assert from 'node:assert/strict';
 import {
   addItemToInventory,
   consumeFromSlot,
+  consumeItemById,
   createInitialInventory,
   getTotalItemCount,
   swapOrMergeSlots,
 } from './inventory';
-import { BlockType } from './types';
+import { BlockType, ItemType } from './types';
+import {
+  autoFillRecipeToGrid,
+  canFitRecipeInGrid,
+  consumeCraftingGrid,
+  CRAFTING_RECIPES,
+  getCraftingOutputSlot,
+  matchCraftingRecipe,
+} from './crafting';
+import {
+  createEmptyFurnaceState,
+  FURNACE_COOK_SECONDS,
+  getFuelBurnSeconds,
+  getSmeltResult,
+  stepFurnace,
+} from './furnace';
+import {
+  createItemSlot,
+  damageToolSlot,
+  getBlockDropItem,
+  getDurabilityRatio,
+  getMaxStackSize,
+  getMeleeDamage,
+  getMiningStats,
+} from './items';
 import { WorldData, SEA_LEVEL, WORLD_HEIGHT } from './worldData';
 import {
   aabbIntersectsWorld,
@@ -30,6 +55,29 @@ import {
   TOUCH_TAP_MAX_MS,
 } from './graphicsConfig';
 import { getDefaultSettings } from '../utils/device';
+import {
+  ANIMAL_KINDS,
+  HOSTILE_KINDS,
+  MOB_SPECS,
+  canTameWithItem,
+  chooseObstacleSteer,
+  computeMobDrops,
+  decideMobAi,
+  findSafeSpawnY,
+  isAnimalKind,
+  isBreedingFood,
+  isPlayerLookingAtEnderman,
+  isSkyBlockedAbove,
+  pickAnimalForBiome,
+  pickHostileForSpawn,
+} from './mobAi';
+import {
+  exitAppFullscreen,
+  isFullscreenActive,
+  isFullscreenSupported,
+  isPortraitViewport,
+  requestAppFullscreen,
+} from '../utils/fullscreen';
 
 test('inventory merges stacks and overflows into empty slots', () => {
   const inv = createInitialInventory('survival');
@@ -195,3 +243,358 @@ test('Minecraft PE touch gesture classifier separates drag-look, hold-break, and
   );
 });
 
+test('crafting matches planks, sticks, crafting table, all tool tiers, stations, bow, and arrows', () => {
+  // Shapeless wood log -> 4 planks in 2x2
+  const logGrid = [createItemSlot(BlockType.OAK_WOOD, 1), null, null, null];
+  const planksOut = getCraftingOutputSlot(logGrid, 2);
+  assert.ok(planksOut);
+  assert.equal(planksOut.blockId, BlockType.PLANKS);
+  assert.equal(planksOut.count, 4);
+
+  // Sticks from 2 planks vertically in 2x2 (shifted to right column)
+  const stickGrid = [
+    null,
+    createItemSlot(BlockType.PLANKS, 1),
+    null,
+    createItemSlot(BlockType.PLANKS, 1),
+  ];
+  const stickOut = getCraftingOutputSlot(stickGrid, 2);
+  assert.ok(stickOut);
+  assert.equal(stickOut.blockId, ItemType.STICK);
+  assert.equal(stickOut.count, 4);
+
+  // Crafting Table from 4 planks in 2x2
+  const tableGrid = Array.from({ length: 4 }, () => createItemSlot(BlockType.PLANKS, 1));
+  const tableOut = getCraftingOutputSlot(tableGrid, 2);
+  assert.ok(tableOut);
+  assert.equal(tableOut.blockId, BlockType.CRAFTING_TABLE);
+  assert.equal(tableOut.count, 1);
+
+  // Diamond Pickaxe in 3x3 does NOT fit in 2x2
+  const diamondPickRecipe = CRAFTING_RECIPES.find((r) => r.id === 'diamond_pickaxe');
+  assert.ok(diamondPickRecipe);
+  assert.equal(canFitRecipeInGrid(diamondPickRecipe, 2), false);
+  assert.equal(canFitRecipeInGrid(diamondPickRecipe, 3), true);
+
+  const pickGrid = [
+    createItemSlot(ItemType.DIAMOND, 2),
+    createItemSlot(ItemType.DIAMOND, 2),
+    createItemSlot(ItemType.DIAMOND, 2),
+    null,
+    createItemSlot(ItemType.STICK, 2),
+    null,
+    null,
+    createItemSlot(ItemType.STICK, 2),
+    null,
+  ];
+  const pickOut = getCraftingOutputSlot(pickGrid, 3);
+  assert.ok(pickOut);
+  assert.equal(pickOut.blockId, ItemType.DIAMOND_PICKAXE);
+  assert.equal(pickOut.count, 1);
+  assert.ok((pickOut.durability ?? 0) > 1000);
+
+  // Consuming removes exactly 1 per occupied cell (no duplication)
+  const consumed = consumeCraftingGrid(pickGrid);
+  assert.equal(consumed[0]?.count, 1);
+  assert.equal(consumed[3], null);
+  assert.equal(consumed[4]?.count, 1);
+
+  // Ensure every core requested recipe exists in CRAFTING_RECIPES
+  const requiredOutputs = [
+    BlockType.PLANKS,
+    ItemType.STICK,
+    BlockType.CRAFTING_TABLE,
+    ItemType.WOOD_PICKAXE,
+    ItemType.WOOD_AXE,
+    ItemType.WOOD_SHOVEL,
+    ItemType.WOOD_SWORD,
+    ItemType.STONE_PICKAXE,
+    ItemType.STONE_AXE,
+    ItemType.STONE_SHOVEL,
+    ItemType.STONE_SWORD,
+    ItemType.IRON_PICKAXE,
+    ItemType.GOLD_PICKAXE,
+    ItemType.DIAMOND_PICKAXE,
+    BlockType.TORCH,
+    BlockType.CHEST,
+    BlockType.FURNACE,
+    BlockType.LADDER,
+    BlockType.DOOR,
+    BlockType.FENCE,
+    BlockType.TRAPDOOR,
+    ItemType.BOW,
+    ItemType.ARROW,
+  ];
+  const recipeOutputs = new Set(CRAFTING_RECIPES.map((r) => r.outputId));
+  for (const id of requiredOutputs) {
+    assert.ok(recipeOutputs.has(id), `Missing crafting recipe for item id ${id}`);
+  }
+
+  // autoFillRecipeToGrid pulls exact ingredients from inventory
+  const inv = createInitialInventory('survival');
+  const tableRecipe = CRAFTING_RECIPES.find((r) => r.outputId === BlockType.CRAFTING_TABLE)!;
+  const filled = autoFillRecipeToGrid(tableRecipe, inv, [null, null, null, null], 2);
+  assert.ok(filled);
+  assert.equal(matchCraftingRecipe(filled.grid, 2)?.outputId, BlockType.CRAFTING_TABLE);
+  assert.equal(getTotalItemCount(filled.inventory, BlockType.PLANKS), 12);
+});
+
+test('furnace smelts iron, gold, and raw food over time using fuel', () => {
+  assert.equal(getSmeltResult(BlockType.IRON_ORE), ItemType.IRON_INGOT);
+  assert.equal(getSmeltResult(ItemType.RAW_IRON), ItemType.IRON_INGOT);
+  assert.equal(getSmeltResult(BlockType.GOLD_ORE), ItemType.GOLD_INGOT);
+  assert.equal(getSmeltResult(ItemType.RAW_GOLD), ItemType.GOLD_INGOT);
+  assert.equal(getSmeltResult(ItemType.RAW_FOOD), ItemType.COOKED_FOOD);
+  assert.ok(getFuelBurnSeconds(ItemType.COAL) > getFuelBurnSeconds(ItemType.STICK));
+
+  const f = createEmptyFurnaceState();
+  f.input = createItemSlot(ItemType.RAW_IRON, 2);
+  f.fuel = createItemSlot(ItemType.COAL, 1);
+
+  const first = stepFurnace(f, 0.5);
+  assert.equal(first.litChanged, true);
+  assert.ok(f.burnTime > 0);
+  assert.equal(f.fuel, null); // 1 coal consumed to light the furnace
+
+  let smeltedCount = 0;
+  for (let i = 0; i < 40; i++) {
+    const res = stepFurnace(f, FURNACE_COOK_SECONDS / 10);
+    if (res.smelted) smeltedCount += 1;
+  }
+  assert.ok(smeltedCount >= 1);
+  assert.equal(f.output?.blockId, ItemType.IRON_INGOT);
+  assert.equal(f.output?.count, smeltedCount);
+});
+
+test('item stack limits, tool durability, harvest tiers, and block drops match classic rules', () => {
+  assert.equal(getMaxStackSize(ItemType.WOOD_PICKAXE), 1);
+  assert.equal(getMaxStackSize(ItemType.BOW), 1);
+  assert.equal(getMaxStackSize(BlockType.PLANKS), 64);
+  assert.equal(getMaxStackSize(ItemType.IRON_INGOT), 64);
+
+  // Durability counts down and breaks at 0
+  let tool = createItemSlot(ItemType.WOOD_PICKAXE, 1, 2);
+  assert.equal(getDurabilityRatio(tool), 2 / 59);
+  const d1 = damageToolSlot(tool);
+  assert.equal(d1.broke, false);
+  assert.equal(d1.slot?.durability, 1);
+  const d2 = damageToolSlot(d1.slot);
+  assert.equal(d2.broke, true);
+  assert.equal(d2.slot, null);
+
+  // Sword deals more melee damage than bare hand
+  assert.ok(getMeleeDamage(createItemSlot(ItemType.DIAMOND_SWORD, 1), false) > getMeleeDamage(null, false));
+
+  // Mining speeds & harvest tiers
+  const stoneHand = getMiningStats(BlockType.STONE, null, false);
+  const stoneWood = getMiningStats(BlockType.STONE, createItemSlot(ItemType.WOOD_PICKAXE, 1), false);
+  const stoneDiamond = getMiningStats(BlockType.STONE, createItemSlot(ItemType.DIAMOND_PICKAXE, 1), false);
+  assert.equal(stoneHand.canHarvest, false);
+  assert.equal(stoneWood.canHarvest, true);
+  assert.ok(stoneDiamond.breakTimeSec < stoneWood.breakTimeSec);
+  assert.ok(stoneWood.breakTimeSec < stoneHand.breakTimeSec);
+
+  const ironWithWood = getMiningStats(BlockType.IRON_ORE, createItemSlot(ItemType.WOOD_PICKAXE, 1), false);
+  const ironWithStone = getMiningStats(BlockType.IRON_ORE, createItemSlot(ItemType.STONE_PICKAXE, 1), false);
+  assert.equal(ironWithWood.canHarvest, false);
+  assert.equal(ironWithStone.canHarvest, true);
+
+  const diamondWithStone = getMiningStats(BlockType.DIAMOND_ORE, createItemSlot(ItemType.STONE_PICKAXE, 1), false);
+  const diamondWithIron = getMiningStats(BlockType.DIAMOND_ORE, createItemSlot(ItemType.IRON_PICKAXE, 1), false);
+  assert.equal(diamondWithStone.canHarvest, false);
+  assert.equal(diamondWithIron.canHarvest, true);
+
+  // Block drops
+  assert.equal(getBlockDropItem(BlockType.STONE, true), BlockType.COBBLESTONE);
+  assert.equal(getBlockDropItem(BlockType.STONE, false), null);
+  assert.equal(getBlockDropItem(BlockType.COAL_ORE, true), ItemType.COAL);
+  assert.equal(getBlockDropItem(BlockType.IRON_ORE, true), ItemType.RAW_IRON);
+  assert.equal(getBlockDropItem(BlockType.GOLD_ORE, true), ItemType.RAW_GOLD);
+  assert.equal(getBlockDropItem(BlockType.DIAMOND_ORE, true), ItemType.DIAMOND);
+  assert.equal(getBlockDropItem(BlockType.OAK_WOOD, true), BlockType.OAK_WOOD);
+  assert.equal(getBlockDropItem(BlockType.FURNACE_LIT, true), BlockType.FURNACE);
+
+  // consumeItemById deducts arrows cleanly
+  const arrowInv = addItemToInventory(createInitialInventory('survival'), ItemType.ARROW, 3).slots;
+  const shot = consumeItemById(arrowInv, ItemType.ARROW, 1);
+  assert.equal(shot.ok, true);
+  assert.equal(getTotalItemCount(shot.slots, ItemType.ARROW), 2);
+});
+
+test('mob specs, bucket/shears recipes, and raw meat smelting are registered', () => {
+  assert.equal(ANIMAL_KINDS.length, 8);
+  assert.equal(HOSTILE_KINDS.length, 5);
+  for (const kind of ANIMAL_KINDS) {
+    assert.equal(isAnimalKind(kind), true);
+    assert.ok(MOB_SPECS[kind].maxHp > 0);
+  }
+  for (const kind of HOSTILE_KINDS) {
+    assert.equal(isAnimalKind(kind), false);
+    assert.ok(MOB_SPECS[kind].attackDamage > 0);
+  }
+
+  // Bucket & Shears recipes exist
+  const outs = new Set(CRAFTING_RECIPES.map((r) => r.outputId));
+  assert.ok(outs.has(ItemType.BUCKET));
+  assert.ok(outs.has(ItemType.SHEARS));
+
+  // New raw meats smelt into cooked meats
+  assert.equal(getSmeltResult(ItemType.RAW_BEEF), ItemType.COOKED_BEEF);
+  assert.equal(getSmeltResult(ItemType.RAW_PORKCHOP), ItemType.COOKED_PORKCHOP);
+  assert.equal(getSmeltResult(ItemType.RAW_CHICKEN), ItemType.COOKED_CHICKEN);
+});
+
+test('biome spawning, hostile light checks, taming, breeding, and mob drops work', () => {
+  assert.equal(pickAnimalForBiome('plains', true, 0.1), 'cat');
+  assert.equal(pickAnimalForBiome('desert', false, 0.2), 'rabbit');
+  assert.equal(pickAnimalForBiome('desert', false, 0.9), null);
+  assert.equal(pickAnimalForBiome('forest', false, 0.55), 'wolf');
+
+  assert.equal(pickHostileForSpawn(false, false, 0.2), null);
+  assert.equal(pickHostileForSpawn(true, false, 0.02), 'enderman');
+  assert.equal(pickHostileForSpawn(true, false, 0.2), 'zombie');
+  assert.equal(pickHostileForSpawn(true, false, 0.45), 'skeleton');
+  assert.equal(pickHostileForSpawn(true, false, 0.7), 'creeper');
+  assert.equal(pickHostileForSpawn(false, true, 0.9), 'spider');
+
+  assert.equal(canTameWithItem('wolf', ItemType.BONE), true);
+  assert.equal(canTameWithItem('wolf', ItemType.FISH), false);
+  assert.equal(canTameWithItem('cat', ItemType.FISH), true);
+  assert.equal(canTameWithItem('horse', null), true);
+
+  assert.equal(isBreedingFood('cow', BlockType.GRASS), true);
+  assert.equal(isBreedingFood('chicken', ItemType.EGG), true);
+  assert.equal(isBreedingFood('cat', ItemType.FISH), true);
+  assert.equal(isBreedingFood('zombie', BlockType.GRASS), false);
+
+  const cowDrops = computeMobDrops('cow', false, () => 0.5);
+  assert.ok(cowDrops.some((d) => d.itemId === ItemType.RAW_BEEF));
+  assert.ok(cowDrops.some((d) => d.itemId === ItemType.LEATHER));
+
+  const sheepWoolDrops = computeMobDrops('sheep', true, () => 0.5);
+  assert.ok(sheepWoolDrops.some((d) => d.itemId === ItemType.WOOL));
+  const sheepShavedDrops = computeMobDrops('sheep', false, () => 0.5);
+  assert.equal(sheepShavedDrops.some((d) => d.itemId === ItemType.WOOL), false);
+
+  const creeperDrops = computeMobDrops('creeper', false, () => 0.1);
+  assert.ok(creeperDrops.some((d) => d.itemId === ItemType.GUNPOWDER));
+});
+
+test('safe spawn Y, sky shade check, obstacle steering, and Enderman gaze detection', () => {
+  const flatGround = (_x: number, y: number, _z: number) => (y <= 10 ? BlockType.GRASS : BlockType.AIR);
+  assert.equal(findSafeSpawnY(0.5, 0.5, 11, 1.8, flatGround), 11);
+  assert.equal(isSkyBlockedAbove(0.5, 11, 0.5, flatGround), false);
+
+  const roofed = (_x: number, y: number, _z: number) =>
+    y <= 10 ? BlockType.STONE : y === 15 ? BlockType.PLANKS : BlockType.AIR;
+  assert.equal(isSkyBlockedAbove(0.5, 11, 0.5, roofed), true);
+
+  // Wall straight ahead forces left/right steering instead of walking into it
+  const wallAhead = (x: number, y: number, z: number) => {
+    if (y <= 10) return BlockType.GRASS;
+    if (Math.floor(z) === -1 && Math.floor(x) === 0 && y <= 14) return BlockType.STONE;
+    return BlockType.AIR;
+  };
+  const steer = chooseObstacleSteer(0.5, 11, 0.5, 0, -1, wallAhead);
+  assert.equal(steer.blocked, false);
+  assert.ok(Math.abs(steer.x) > 0.3);
+
+  // Direct gaze triggers Enderman; looking away does not
+  assert.equal(isPlayerLookingAtEnderman(0, 12, 0, 0, 0, -1, 0, 10, -10), true);
+  assert.equal(isPlayerLookingAtEnderman(0, 12, 0, 1, 0, 0, 0, 10, -10), false);
+});
+
+test('mob AI state machine covers hostiles, creeper fuse, skeleton sun flee, and tamed wolf defense', () => {
+  const baseInput = {
+    state: 'idle' as const,
+    hp: 10,
+    tamed: false,
+    aggro: false,
+    fleeTimer: 0,
+    isNight: true,
+    exposedToSun: false,
+    distToPlayer: 5,
+    dirToPlayerX: 1,
+    dirToPlayerZ: 0,
+    wanderX: 0,
+    wanderZ: 1,
+    nearestHostileDist: 99,
+    dirToHostileX: 0,
+    dirToHostileZ: 0,
+    attackCooldown: 0,
+    breedingTimer: 0,
+    stateTimer: 0,
+    rng: 0.5,
+  };
+
+  // Zombie chases and attacks when close
+  const zChase = decideMobAi({ ...baseInput, kind: 'zombie', distToPlayer: 6 });
+  assert.equal(zChase.state, 'chasing');
+  assert.ok(zChase.moveX > 0);
+  const zHit = decideMobAi({ ...baseInput, kind: 'zombie', distToPlayer: 1.5 });
+  assert.equal(zHit.shouldAttack, true);
+
+  // Skeleton flees in sunlight during day
+  const skFlee = decideMobAi({ ...baseInput, kind: 'skeleton', isNight: false, exposedToSun: true, distToPlayer: 8 });
+  assert.equal(skFlee.state, 'fleeing');
+  assert.ok(skFlee.moveX < 0);
+
+  // Creeper arms fuse when close
+  const crFuse = decideMobAi({ ...baseInput, kind: 'creeper', distToPlayer: 2.8 });
+  assert.equal(crFuse.shouldStartFuse, true);
+
+  // Tamed wolf attacks nearby hostile to protect player
+  const wolfDef = decideMobAi({
+    ...baseInput,
+    kind: 'wolf',
+    tamed: true,
+    nearestHostileDist: 4,
+    dirToHostileX: -1,
+    dirToHostileZ: 0,
+  });
+  assert.equal(wolfDef.state, 'chasing');
+  assert.ok(wolfDef.moveX < 0);
+
+  // Enderman ignores player until aggroed
+  const endIdle = decideMobAi({ ...baseInput, kind: 'enderman', aggro: false, distToPlayer: 6 });
+  assert.equal(endIdle.state, 'wandering');
+  const endAggro = decideMobAi({ ...baseInput, kind: 'enderman', aggro: true, distToPlayer: 1.8 });
+  assert.equal(endAggro.shouldAttack, true);
+});
+
+test('fullscreen helper handles supported, unsupported, denied, and portrait detection', async () => {
+  assert.equal(isPortraitViewport(390, 844), true);
+  assert.equal(isPortraitViewport(844, 390), false);
+
+  const unsupportedDoc = { documentElement: {} };
+  assert.equal(isFullscreenSupported(unsupportedDoc), false);
+  assert.equal(await requestAppFullscreen(unsupportedDoc), 'unsupported');
+
+  const deniedDoc = {
+    fullscreenEnabled: true,
+    documentElement: {
+      requestFullscreen: async () => {
+        throw new Error('denied');
+      },
+    },
+  };
+  assert.equal(isFullscreenSupported(deniedDoc), true);
+  assert.equal(await requestAppFullscreen(deniedDoc), 'denied');
+
+  const okDoc = {
+    fullscreenEnabled: true,
+    fullscreenElement: null as Element | null,
+    documentElement: {
+      requestFullscreen: async () => {
+        okDoc.fullscreenElement = {} as Element;
+      },
+    },
+    exitFullscreen: async () => {
+      okDoc.fullscreenElement = null;
+    },
+  };
+  assert.equal(await requestAppFullscreen(okDoc), 'entered');
+  assert.equal(isFullscreenActive(okDoc), true);
+  assert.equal(await exitAppFullscreen(okDoc), 'exited');
+  assert.equal(isFullscreenActive(okDoc), false);
+});

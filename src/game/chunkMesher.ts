@@ -248,7 +248,10 @@ export function buildChunkMesh(
             if (!nDef.transparent) continue;
           }
 
-          const tileIdx = def.textures[face.sideKey];
+          const tileIdx =
+            face.dir[2] === 1 && def.textures.front !== undefined
+              ? def.textures.front
+              : def.textures[face.sideKey];
           const tx = tileIdx % ATLAS_GRID;
           const ty = Math.floor(tileIdx / ATLAS_GRID);
 
