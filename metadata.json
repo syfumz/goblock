@@ -1,0 +1,6 @@
+{
+  "name": "GOBLOCK",
+  "description": "Game web 3D Sandbox Open World Survival berbasis voxel untuk PC, laptop, dan Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

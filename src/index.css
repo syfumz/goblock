@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Oxanium", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    touch-action: none;
+    overscroll-behavior: none;
+    background-color: #0f172a;
+    font-family: var(--font-sans);
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.voxel-panel {
+  background-color: rgba(20, 24, 30, 0.88);
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.08),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.35),
+    0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.voxel-slot {
+  background-color: rgba(15, 19, 24, 0.82);
+  border: 2px solid rgba(148, 163, 184, 0.32);
+  box-shadow:
+    inset 0 2px 0 rgba(0, 0, 0, 0.55),
+    inset 0 -2px 0 rgba(255, 255, 255, 0.07);
+}
+
+.voxel-slot-active {
+  background-color: rgba(34, 42, 52, 0.94);
+  border: 2px solid #f5b942;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 232, 163, 0.35),
+    0 0 0 2px rgba(20, 24, 30, 0.9);
+}
+
+.voxel-btn {
+  border: 2px solid rgba(0, 0, 0, 0.45);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.3);
+  transition: transform 80ms ease, filter 120ms ease;
+}
+
+.voxel-btn:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.voxel-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.text-outline {
+  text-shadow:
+    0 2px 0 rgba(0, 0, 0, 0.85),
+    1px 1px 0 rgba(0, 0, 0, 0.75),
+    -1px -1px 0 rgba(0, 0, 0, 0.45);
+}
+
+.safe-pb {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.safe-pt {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.safe-pl {
+  padding-left: max(0.75rem, env(safe-area-inset-left));
+}
+
+.safe-pr {
+  padding-right: max(0.75rem, env(safe-area-inset-right));
+}
