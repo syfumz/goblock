@@ -1,6 +1,8 @@
-import { Backpack, Camera, CloudRain, Feather, Maximize2, Minimize2, Moon, Pause, Sun } from 'lucide-react';
+import { Backpack, Camera, Check, CloudRain, Copy, Feather, Maximize2, Minimize2, Moon, Pause, Sun, Users } from 'lucide-react';
+import { useState } from 'react';
 import { getBiomeLabel, getBlockDef, HOTBAR_SIZE } from '../game/blocks';
 import { getDurabilityRatio, getItemDef } from '../game/items';
+import { ConnectionStatus } from '../game/netProtocol';
 import { HudSnapshot } from '../game/types';
 import { getDurabilityColor } from './ItemSlot';
 import { TouchControls } from './TouchControls';
@@ -12,6 +14,11 @@ interface HudProps {
   inventoryOpen: boolean;
   isFullscreen?: boolean;
   fullscreenNote?: string | null;
+  mpRoomCode?: string | null;
+  mpPlayerCount?: number;
+  mpMaxPlayers?: number;
+  mpStatus?: ConnectionStatus;
+  onCopyRoomCode?: () => void;
   onToggleFullscreen?: () => void;
   onSelectSlot: (idx: number) => void;
   onOpenInventory: () => void;
@@ -75,6 +82,11 @@ export function Hud({
   inventoryOpen,
   isFullscreen = false,
   fullscreenNote = null,
+  mpRoomCode = null,
+  mpPlayerCount = 1,
+  mpMaxPlayers = 8,
+  mpStatus = 'disconnected',
+  onCopyRoomCode,
   onToggleFullscreen,
   onSelectSlot,
   onOpenInventory,
@@ -84,6 +96,7 @@ export function Hud({
   onLockPointer,
   touchActions,
 }: HudProps) {
+  const [codeCopied, setCodeCopied] = useState(false);
   const activeSlot = hud.inventory[hud.selectedSlot];
   const activeBlockName = activeSlot ? getItemDef(activeSlot.blockId).name : '';
   const lowHp = hud.mode === 'survival' && hud.health <= 6;
@@ -128,28 +141,65 @@ export function Hud({
 
       {/* Top perimeter corner clusters */}
       <div className="fixed top-0 left-0 right-0 z-20 flex items-start justify-between gap-2 pointer-events-none safe-pt safe-pl safe-pr">
-        {/* Top-left: compact biome, day/time, weather, coordinates */}
-        <div className="voxel-panel px-2.5 py-1.5 flex items-center gap-2.5 text-[11px] sm:text-xs font-medium text-slate-100">
-          <span className="flex items-center gap-1 text-amber-300 font-semibold whitespace-nowrap">
-            {hud.weather === 'rain' ? (
-              <CloudRain className="w-3.5 h-3.5 text-sky-300" />
-            ) : hud.isDay ? (
-              <Sun className="w-3.5 h-3.5 text-amber-300" />
-            ) : (
-              <Moon className="w-3.5 h-3.5 text-indigo-300" />
-            )}
-            <span className="font-mono tabular-nums">Hari {hud.dayCount}</span>
-          </span>
-          <span className="text-slate-500" aria-hidden="true">·</span>
-          <span className="whitespace-nowrap hidden sm:inline">{getBiomeLabel(hud.biome)}</span>
-          <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums text-slate-200 whitespace-nowrap" data-testid="player-coords">
-            {hud.coords.x}, {hud.coords.y}, {hud.coords.z}
-          </span>
+        {/* Top-left: compact biome, day/time, weather, coordinates (+ MP pill) */}
+        <div className="voxel-panel px-2.5 py-1.5 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2.5 text-[11px] sm:text-xs font-medium text-slate-100 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+            <span className="flex items-center gap-1 text-amber-300 font-semibold whitespace-nowrap">
+              {hud.weather === 'rain' ? (
+                <CloudRain className="w-3.5 h-3.5 text-sky-300" />
+              ) : hud.isDay ? (
+                <Sun className="w-3.5 h-3.5 text-amber-300" />
+              ) : (
+                <Moon className="w-3.5 h-3.5 text-indigo-300" />
+              )}
+              <span className="font-mono tabular-nums">Hari {hud.dayCount}</span>
+            </span>
+            <span className="text-slate-500" aria-hidden="true">·</span>
+            <span className="whitespace-nowrap hidden sm:inline">{getBiomeLabel(hud.biome)}</span>
+            <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums text-slate-200 whitespace-nowrap" data-testid="player-coords">
+              {hud.coords.x}, {hud.coords.y}, {hud.coords.z}
+            </span>
+          </div>
+          {mpRoomCode && (
+            <div className="flex items-center gap-1.5 sm:gap-2.5 whitespace-nowrap">
+              <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
+              <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    mpStatus === 'connected'
+                      ? 'bg-emerald-400'
+                      : mpStatus === 'reconnecting'
+                        ? 'bg-amber-400 animate-pulse'
+                        : 'bg-red-400'
+                  }`}
+                  title={`Koneksi: ${mpStatus}`}
+                />
+                <Users className="w-3 h-3 text-sky-300" />
+                <span className="font-mono tabular-nums text-sky-200" data-testid="mp-player-count">
+                  {mpPlayerCount}/{mpMaxPlayers}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCopyRoomCode?.();
+                    setCodeCopied(true);
+                    window.setTimeout(() => setCodeCopied(false), 1600);
+                  }}
+                  title="Salin kode room"
+                  data-testid="mp-room-code"
+                  className="pointer-events-auto inline-flex items-center gap-1 px-1.5 py-0.5 bg-slate-800/90 hover:bg-slate-700 border border-white/15 font-mono text-[10px] font-bold text-amber-300 cursor-pointer"
+                >
+                  <span>{mpRoomCode}</span>
+                  {codeCopied ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5 text-slate-300" />}
+                </button>
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Top-right: utility square controls */}
-        <div className="flex items-center gap-1.5 pointer-events-auto">
+        <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
           {hud.mode === 'creative' && (
             <button
               type="button"

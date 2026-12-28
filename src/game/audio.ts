@@ -260,10 +260,20 @@ export class SoundEngine {
 
   public dispose() {
     try {
-      this.rainSource?.stop();
-      this.ctx?.close();
+      if (this.rainSource) {
+        this.rainSource.stop();
+        this.rainSource.disconnect();
+        this.rainSource = null;
+      }
+      if (this.rainGain) {
+        this.rainGain.disconnect();
+        this.rainGain = null;
+      }
+      this.noiseBuffer = null;
+      this.ctx?.close().catch(() => {});
+      this.ctx = null;
     } catch {
-      // Ignore
+      // Ignore cleanup errors
     }
   }
 }

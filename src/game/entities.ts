@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { EnemyKind, MobKind } from './types';
+import { EnemyKind, MobKind, VillagerProfession } from './types';
+import { VILLAGER_PROFESSIONS } from './villagerAi';
 
 export interface PlayerRig {
   group: THREE.Group;
@@ -685,3 +686,367 @@ export function createMobRig(kind: MobKind, variantColor?: number): MobRig {
     flashMaterials,
   };
 }
+
+export interface VillagerRig {
+  group: THREE.Group;
+  head: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+  arms: THREE.Group;
+  flashMaterials: THREE.MeshStandardMaterial[];
+}
+
+export function createVillagerRig(profession: VillagerProfession, isBaby = false): VillagerRig {
+  const meta = VILLAGER_PROFESSIONS[profession];
+  const group = new THREE.Group();
+  const flashMaterials: THREE.MeshStandardMaterial[] = [];
+
+  const trackMat = (params: THREE.MeshStandardMaterialParameters) => {
+    const mat = new THREE.MeshStandardMaterial(params);
+    flashMaterials.push(mat);
+    return mat;
+  };
+
+  const skinMat = trackMat({ color: 0xc29572, roughness: 0.85 });
+  const robeMat = trackMat({ color: meta.robeColor, roughness: 0.9 });
+  const accentMat = trackMat({ color: meta.accentColor, roughness: 0.82 });
+  const hatMat = trackMat({ color: meta.hatColor, roughness: 0.88 });
+  const eyeMat = trackMat({ color: 0x163820, roughness: 0.25 });
+  const browMat = trackMat({ color: 0x3b2618, roughness: 0.9 });
+  const shoeMat = trackMat({ color: 0x2f251e, roughness: 0.85 });
+
+  // Long classic villager robe body
+  const robe = new THREE.Mesh(boxGeo(0.52, 0.88, 0.34), robeMat);
+  robe.position.y = 0.98;
+  robe.castShadow = true;
+  group.add(robe);
+
+  // Profession sash / apron accent
+  const apron = new THREE.Mesh(boxGeo(0.46, 0.56, 0.08), accentMat);
+  apron.position.set(0, 0.84, 0.16);
+  group.add(apron);
+
+  // Classic crossed villager arms in front of chest
+  const arms = new THREE.Group();
+  arms.position.set(0, 1.24, 0.06);
+  const armL = new THREE.Mesh(boxGeo(0.18, 0.42, 0.18), robeMat);
+  armL.position.set(-0.28, -0.1, 0.12);
+  armL.rotation.x = -0.82;
+  const armR = new THREE.Mesh(boxGeo(0.18, 0.42, 0.18), robeMat);
+  armR.position.set(0.28, -0.1, 0.12);
+  armR.rotation.x = -0.82;
+  const armBar = new THREE.Mesh(boxGeo(0.52, 0.18, 0.18), robeMat);
+  armBar.position.set(0, -0.22, 0.26);
+  const hands = new THREE.Mesh(boxGeo(0.26, 0.16, 0.16), skinMat);
+  hands.position.set(0, -0.22, 0.28);
+  armL.castShadow = true;
+  armR.castShadow = true;
+  armBar.castShadow = true;
+  arms.add(armL, armR, armBar, hands);
+  group.add(arms);
+
+  // Tall classic villager head with iconic prominent nose
+  const head = new THREE.Group();
+  head.position.set(0, 1.44, 0);
+  const skull = new THREE.Mesh(boxGeo(0.46, 0.56, 0.46), skinMat);
+  skull.position.y = 0.28;
+  skull.castShadow = true;
+  const nose = new THREE.Mesh(boxGeo(0.12, 0.22, 0.16), skinMat);
+  nose.position.set(0, 0.18, 0.28);
+  const brow = new THREE.Mesh(boxGeo(0.36, 0.06, 0.05), browMat);
+  brow.position.set(0, 0.34, 0.23);
+  const eyeL = new THREE.Mesh(boxGeo(0.08, 0.07, 0.04), eyeMat);
+  eyeL.position.set(-0.11, 0.28, 0.23);
+  const eyeR = new THREE.Mesh(boxGeo(0.08, 0.07, 0.04), eyeMat);
+  eyeR.position.set(0.11, 0.28, 0.23);
+  head.add(skull, nose, brow, eyeL, eyeR);
+
+  // Distinct profession headgear (farmer brim hat, librarian cap, etc.)
+  if (profession === 'farmer') {
+    const brim = new THREE.Mesh(boxGeo(0.76, 0.07, 0.76), hatMat);
+    brim.position.y = 0.5;
+    const crown = new THREE.Mesh(boxGeo(0.48, 0.18, 0.48), hatMat);
+    crown.position.y = 0.6;
+    head.add(brim, crown);
+  } else if (profession === 'librarian' || profession === 'cleric' || profession === 'fisherman') {
+    const cap = new THREE.Mesh(boxGeo(0.49, 0.16, 0.49), hatMat);
+    cap.position.y = 0.54;
+    head.add(cap);
+  } else {
+    const band = new THREE.Mesh(boxGeo(0.48, 0.09, 0.48), hatMat);
+    band.position.y = 0.48;
+    head.add(band);
+  }
+  group.add(head);
+
+  // Legs beneath robe
+  const makeLeg = (x: number) => {
+    const leg = new THREE.Group();
+    leg.position.set(x, 0.56, 0);
+    const col = new THREE.Mesh(boxGeo(0.2, 0.56, 0.22), shoeMat);
+    col.position.y = -0.28;
+    col.castShadow = true;
+    leg.add(col);
+    return leg;
+  };
+  const leftLeg = makeLeg(-0.13);
+  const rightLeg = makeLeg(0.13);
+  group.add(leftLeg, rightLeg);
+
+  const shadowDisc = new THREE.Mesh(_shadowDiscGeo, _shadowDiscMat);
+  shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.position.y = 0.02;
+  shadowDisc.scale.setScalar(0.95);
+  group.add(shadowDisc);
+
+  if (isBaby) {
+    group.scale.setScalar(0.58);
+  }
+
+  return { group, head, leftLeg, rightLeg, arms, flashMaterials };
+}
+
+export interface IronGolemRig {
+  group: THREE.Group;
+  head: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+  flashMaterials: THREE.MeshStandardMaterial[];
+}
+
+export function createIronGolemRig(): IronGolemRig {
+  const group = new THREE.Group();
+  const flashMaterials: THREE.MeshStandardMaterial[] = [];
+
+  const trackMat = (params: THREE.MeshStandardMaterialParameters) => {
+    const mat = new THREE.MeshStandardMaterial(params);
+    flashMaterials.push(mat);
+    return mat;
+  };
+
+  const ironMat = trackMat({ color: 0xd9d7d2, roughness: 0.55, metalness: 0.35 });
+  const trimMat = trackMat({ color: 0x9ca3af, roughness: 0.65, metalness: 0.25 });
+  const vineMat = trackMat({ color: 0x4d7c2b, roughness: 0.9 });
+  const eyeMat = trackMat({ color: 0x7f1d1d, emissive: 0xef4444, emissiveIntensity: 0.55, roughness: 0.2 });
+
+  // Broad upper chest + narrow waist
+  const chest = new THREE.Mesh(boxGeo(1.06, 0.72, 0.58), ironMat);
+  chest.position.y = 1.66;
+  chest.castShadow = true;
+  const waist = new THREE.Mesh(boxGeo(0.58, 0.34, 0.38), trimMat);
+  waist.position.y = 1.14;
+  waist.castShadow = true;
+  const vine = new THREE.Mesh(boxGeo(0.32, 0.52, 0.08), vineMat);
+  vine.position.set(0.28, 1.56, 0.29);
+  group.add(chest, waist, vine);
+
+  // Classic villager-like iron head
+  const head = new THREE.Group();
+  head.position.set(0, 2.02, 0.08);
+  const skull = new THREE.Mesh(boxGeo(0.48, 0.54, 0.46), ironMat);
+  skull.position.y = 0.27;
+  skull.castShadow = true;
+  const nose = new THREE.Mesh(boxGeo(0.12, 0.24, 0.16), trimMat);
+  nose.position.set(0, 0.14, 0.28);
+  const eyeL = new THREE.Mesh(boxGeo(0.09, 0.07, 0.04), eyeMat);
+  eyeL.position.set(-0.11, 0.28, 0.23);
+  const eyeR = new THREE.Mesh(boxGeo(0.09, 0.07, 0.04), eyeMat);
+  eyeR.position.set(0.11, 0.28, 0.23);
+  head.add(skull, nose, eyeL, eyeR);
+  group.add(head);
+
+  // Long heavy iron arms
+  const makeArm = (x: number) => {
+    const arm = new THREE.Group();
+    arm.position.set(x, 1.96, 0);
+    const mesh = new THREE.Mesh(boxGeo(0.26, 1.48, 0.32), ironMat);
+    mesh.position.y = -0.74;
+    mesh.castShadow = true;
+    arm.add(mesh);
+    return arm;
+  };
+  const leftArm = makeArm(-0.66);
+  const rightArm = makeArm(0.66);
+  group.add(leftArm, rightArm);
+
+  // Sturdy legs
+  const makeLeg = (x: number) => {
+    const leg = new THREE.Group();
+    leg.position.set(x, 1.0, 0);
+    const mesh = new THREE.Mesh(boxGeo(0.32, 1.0, 0.32), ironMat);
+    mesh.position.y = -0.5;
+    mesh.castShadow = true;
+    leg.add(mesh);
+    return leg;
+  };
+  const leftLeg = makeLeg(-0.26);
+  const rightLeg = makeLeg(0.26);
+  group.add(leftLeg, rightLeg);
+
+  const shadowDisc = new THREE.Mesh(_shadowDiscGeo, _shadowDiscMat);
+  shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.position.y = 0.02;
+  shadowDisc.scale.setScalar(1.65);
+  group.add(shadowDisc);
+
+  return { group, head, leftArm, rightArm, leftLeg, rightLeg, flashMaterials };
+}
+
+export interface RemotePlayerRig {
+  group: THREE.Group;
+  head: THREE.Group;
+  leftArm: THREE.Group;
+  rightArm: THREE.Group;
+  leftLeg: THREE.Group;
+  rightLeg: THREE.Group;
+  nameSprite: THREE.Sprite;
+  shirtMat: THREE.MeshStandardMaterial;
+  heldMesh: THREE.Mesh;
+  nameTex: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+function createNameTagTexture(name: string, accentHex: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const label = name.slice(0, 18) || 'Pemain';
+    ctx.font = 'bold 28px monospace';
+    const textW = Math.min(228, ctx.measureText(label).width);
+    const boxW = Math.max(96, textW + 28);
+    const boxX = (canvas.width - boxW) / 2;
+    ctx.fillStyle = 'rgba(10, 15, 24, 0.78)';
+    ctx.fillRect(boxX, 10, boxW, 44);
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(boxX, 10, 6, 44);
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, canvas.width / 2 + 2, 33);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createRemotePlayerRig(name: string, skinColor: string): RemotePlayerRig {
+  const group = new THREE.Group();
+  const disposables: (THREE.Material | THREE.BufferGeometry | THREE.Texture)[] = [];
+
+  const trackMat = (params: THREE.MeshStandardMaterialParameters) => {
+    const mat = new THREE.MeshStandardMaterial(params);
+    disposables.push(mat);
+    return mat;
+  };
+
+  const skinMat = trackMat({ color: 0xe6b893, roughness: 0.8 });
+  const hairMat = trackMat({ color: 0x3f2a1d, roughness: 0.9 });
+  const shirtMat = trackMat({ color: skinColor || '#22c55e', roughness: 0.78 });
+  const pantsMat = trackMat({ color: 0x26466d, roughness: 0.85 });
+  const shoeMat = trackMat({ color: 0x334155, roughness: 0.9 });
+  const eyeMat = trackMat({ color: 0x0f172a, roughness: 0.4 });
+
+  const torso = new THREE.Mesh(boxGeo(0.5, 0.68, 0.26), shirtMat);
+  torso.position.y = 1.06;
+  torso.castShadow = true;
+  group.add(torso);
+
+  const head = new THREE.Group();
+  head.position.set(0, 1.4, 0);
+  const skull = new THREE.Mesh(boxGeo(0.46, 0.46, 0.46), skinMat);
+  skull.position.y = 0.23;
+  skull.castShadow = true;
+  const hairTop = new THREE.Mesh(boxGeo(0.49, 0.14, 0.49), hairMat);
+  hairTop.position.y = 0.41;
+  const eyeL = new THREE.Mesh(boxGeo(0.08, 0.06, 0.04), eyeMat);
+  eyeL.position.set(-0.1, 0.24, 0.22);
+  const eyeR = new THREE.Mesh(boxGeo(0.08, 0.06, 0.04), eyeMat);
+  eyeR.position.set(0.1, 0.24, 0.22);
+  head.add(skull, hairTop, eyeL, eyeR);
+  group.add(head);
+
+  const makeArm = (x: number, withHeld: boolean) => {
+    const arm = new THREE.Group();
+    arm.position.set(x, 1.36, 0);
+    const sleeve = new THREE.Mesh(boxGeo(0.2, 0.24, 0.2), shirtMat);
+    sleeve.position.y = -0.1;
+    const fore = new THREE.Mesh(boxGeo(0.18, 0.44, 0.18), skinMat);
+    fore.position.y = -0.38;
+    fore.castShadow = true;
+    arm.add(sleeve, fore);
+    let held: THREE.Mesh | null = null;
+    if (withHeld) {
+      const heldMat = trackMat({ color: 0x94a3b8, roughness: 0.7 });
+      held = new THREE.Mesh(boxGeo(0.22, 0.22, 0.22), heldMat);
+      held.position.set(0, -0.52, 0.18);
+      held.visible = false;
+      arm.add(held);
+    }
+    return { arm, held };
+  };
+  const left = makeArm(-0.35, false);
+  const right = makeArm(0.35, true);
+  group.add(left.arm, right.arm);
+
+  const makeLeg = (x: number) => {
+    const leg = new THREE.Group();
+    leg.position.set(x, 0.72, 0);
+    const pant = new THREE.Mesh(boxGeo(0.22, 0.56, 0.22), pantsMat);
+    pant.position.y = -0.28;
+    pant.castShadow = true;
+    const shoe = new THREE.Mesh(boxGeo(0.23, 0.16, 0.25), shoeMat);
+    shoe.position.set(0, -0.64, 0.02);
+    leg.add(pant, shoe);
+    return leg;
+  };
+  const leftLeg = makeLeg(-0.13);
+  const rightLeg = makeLeg(0.13);
+  group.add(leftLeg, rightLeg);
+
+  const shadowDisc = new THREE.Mesh(_shadowDiscGeo, _shadowDiscMat);
+  shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.position.y = 0.02;
+  shadowDisc.scale.setScalar(0.95);
+  group.add(shadowDisc);
+
+  const nameTex = createNameTagTexture(name, skinColor || '#22c55e');
+  disposables.push(nameTex);
+  const spriteMat = new THREE.SpriteMaterial({
+    map: nameTex,
+    transparent: true,
+    depthTest: false,
+  });
+  disposables.push(spriteMat);
+  const nameSprite = new THREE.Sprite(spriteMat);
+  nameSprite.position.set(0, 2.28, 0);
+  nameSprite.scale.set(1.8, 0.45, 1);
+  nameSprite.renderOrder = 10;
+  group.add(nameSprite);
+
+  return {
+    group,
+    head,
+    leftArm: left.arm,
+    rightArm: right.arm,
+    leftLeg,
+    rightLeg,
+    nameSprite,
+    shirtMat,
+    heldMesh: right.held!,
+    nameTex,
+    dispose: () => {
+      for (const d of disposables) {
+        d.dispose();
+      }
+    },
+  };
+}
+
+

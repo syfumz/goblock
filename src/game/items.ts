@@ -32,7 +32,7 @@ const TOOL_STATS: Record<
 function toolDef(
   id: ItemType,
   tier: ToolTier,
-  kind: 'pickaxe' | 'axe' | 'shovel' | 'sword',
+  kind: 'pickaxe' | 'axe' | 'shovel' | 'sword' | 'hoe',
   color: string,
 ): ItemDef {
   const s = TOOL_STATS[tier];
@@ -43,7 +43,9 @@ function toolDef(
         ? 'Kapak'
         : kind === 'shovel'
           ? 'Sekop'
-          : 'Pedang';
+          : kind === 'hoe'
+            ? 'Cangkul'
+            : 'Pedang';
   return {
     id,
     name: `${kindLabel} ${s.label}`,
@@ -362,6 +364,194 @@ export const ITEM_DEFS: Record<ItemType, ItemDef> = {
     mapColor: '#881337',
     inCreative: true,
   },
+  [ItemType.EMERALD]: {
+    id: ItemType.EMERALD,
+    name: 'Zamrud',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#10b981',
+    inCreative: true,
+  },
+  [ItemType.WHEAT_SEEDS]: {
+    id: ItemType.WHEAT_SEEDS,
+    name: 'Benih Gandum',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#7cb342',
+    inCreative: true,
+  },
+  [ItemType.WHEAT]: {
+    id: ItemType.WHEAT,
+    name: 'Gandum',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#d4ab2e',
+    inCreative: true,
+  },
+  [ItemType.BREAD]: {
+    id: ItemType.BREAD,
+    name: 'Roti',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#b57b3a',
+    foodHunger: 5,
+    foodHealth: 2,
+    inCreative: true,
+  },
+  [ItemType.CARROT]: {
+    id: ItemType.CARROT,
+    name: 'Wortel',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#f97316',
+    foodHunger: 3,
+    foodHealth: 1,
+    inCreative: true,
+  },
+  [ItemType.POTATO]: {
+    id: ItemType.POTATO,
+    name: 'Kentang',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#c2a061',
+    foodHunger: 2,
+    foodHealth: 0,
+    inCreative: true,
+  },
+  [ItemType.BEETROOT_SEEDS]: {
+    id: ItemType.BEETROOT_SEEDS,
+    name: 'Benih Bit',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#a38968',
+    inCreative: true,
+  },
+  [ItemType.BEETROOT]: {
+    id: ItemType.BEETROOT,
+    name: 'Buah Bit',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#9b2242',
+    foodHunger: 2,
+    foodHealth: 1,
+    inCreative: true,
+  },
+  [ItemType.MELON_SLICE]: {
+    id: ItemType.MELON_SLICE,
+    name: 'Potongan Semangka',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#ef4444',
+    foodHunger: 3,
+    foodHealth: 1,
+    inCreative: true,
+  },
+  [ItemType.MELON_SEEDS]: {
+    id: ItemType.MELON_SEEDS,
+    name: 'Benih Semangka',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#3f3f46',
+    inCreative: true,
+  },
+  [ItemType.PUMPKIN_SEEDS]: {
+    id: ItemType.PUMPKIN_SEEDS,
+    name: 'Benih Labu',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#e5d5b7',
+    inCreative: true,
+  },
+  [ItemType.PAPER]: {
+    id: ItemType.PAPER,
+    name: 'Kertas',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#f1f5f9',
+    inCreative: true,
+  },
+  [ItemType.BOOK]: {
+    id: ItemType.BOOK,
+    name: 'Buku',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#7c4a2d',
+    inCreative: true,
+  },
+  [ItemType.ENCHANTED_BOOK]: {
+    id: ItemType.ENCHANTED_BOOK,
+    name: 'Buku Sihir',
+    maxStack: 1,
+    isBlock: false,
+    mapColor: '#a855f7',
+    inCreative: true,
+  },
+  [ItemType.FISHING_ROD]: {
+    id: ItemType.FISHING_ROD,
+    name: 'Pancingan',
+    maxStack: 1,
+    isBlock: false,
+    mapColor: '#8d6535',
+    maxDurability: 64,
+    inCreative: true,
+  },
+  [ItemType.WOOD_HOE]: toolDef(ItemType.WOOD_HOE, 'wood', 'hoe', '#a67b46'),
+  [ItemType.STONE_HOE]: toolDef(ItemType.STONE_HOE, 'stone', 'hoe', '#8e9299'),
+  [ItemType.IRON_HOE]: toolDef(ItemType.IRON_HOE, 'iron', 'hoe', '#d6dae0'),
+  [ItemType.GOLD_HOE]: toolDef(ItemType.GOLD_HOE, 'gold', 'hoe', '#f5d247'),
+  [ItemType.DIAMOND_HOE]: toolDef(ItemType.DIAMOND_HOE, 'diamond', 'hoe', '#45dce8'),
+  [ItemType.IRON_HELMET]: {
+    id: ItemType.IRON_HELMET,
+    name: 'Helm Besi',
+    maxStack: 1,
+    isBlock: false,
+    mapColor: '#cbd5e1',
+    maxDurability: 165,
+    inCreative: true,
+  },
+  [ItemType.IRON_CHESTPLATE]: {
+    id: ItemType.IRON_CHESTPLATE,
+    name: 'Baju Zirah Besi',
+    maxStack: 1,
+    isBlock: false,
+    mapColor: '#cbd5e1',
+    maxDurability: 240,
+    inCreative: true,
+  },
+  [ItemType.DIAMOND_HELMET]: {
+    id: ItemType.DIAMOND_HELMET,
+    name: 'Helm Berlian',
+    maxStack: 1,
+    isBlock: false,
+    mapColor: '#38bdf8',
+    maxDurability: 363,
+    inCreative: true,
+  },
+  [ItemType.DIAMOND_CHESTPLATE]: {
+    id: ItemType.DIAMOND_CHESTPLATE,
+    name: 'Baju Zirah Berlian',
+    maxStack: 1,
+    isBlock: false,
+    mapColor: '#38bdf8',
+    maxDurability: 528,
+    inCreative: true,
+  },
+  [ItemType.REDSTONE]: {
+    id: ItemType.REDSTONE,
+    name: 'Redstone',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#dc2626',
+    inCreative: true,
+  },
+  [ItemType.LAPIS_LAZULI]: {
+    id: ItemType.LAPIS_LAZULI,
+    name: 'Lapis Lazuli',
+    maxStack: MAX_STACK_SIZE,
+    isBlock: false,
+    mapColor: '#2563eb',
+    inCreative: true,
+  },
 };
 
 export function isItemId(id: number): boolean {
@@ -483,6 +673,12 @@ export function getBlockDropItem(blockId: BlockType, canHarvest: boolean, rng = 
       return blockId;
     case BlockType.FURNACE_LIT:
       return BlockType.FURNACE;
+    case BlockType.MELON:
+      return ItemType.MELON_SLICE;
+    case BlockType.FARMLAND:
+    case BlockType.FARMLAND_MOIST:
+    case BlockType.PATH_BLOCK:
+      return BlockType.DIRT;
     default: {
       const def = getBlockDef(blockId);
       return def.drop === BlockType.AIR ? null : def.drop;

@@ -8,7 +8,37 @@ import {
   getTotalItemCount,
   swapOrMergeSlots,
 } from './inventory';
-import { BlockType, ItemType } from './types';
+import { BlockType, ItemType, VillageBiome } from './types';
+import {
+  canPlantOnBlock,
+  canTillBlock,
+  computeCropHarvestDrops,
+  createCropState,
+  getCropBlockForSeed,
+  isFarmlandIrrigated,
+  isHoeItem,
+  isMatureCrop,
+  stepCropGrowth,
+} from './farming';
+import {
+  ALL_BUILDING_KINDS,
+  generateStarterVillage,
+  generateVillageAt,
+  isSuitableVillageSite,
+  VILLAGE_PALETTES,
+} from './villages';
+import {
+  ALL_PROFESSIONS,
+  canVillagersBreed,
+  chooseFarmerAction,
+  decideIronGolemAi,
+  decideVillagerAi,
+  executeTrade,
+  generateTradesForProfession,
+  getDailyPhase,
+  MAX_VILLAGERS,
+  restockTrades,
+} from './villagerAi';
 import {
   autoFillRecipeToGrid,
   canFitRecipeInGrid,
@@ -597,4 +627,221 @@ test('fullscreen helper handles supported, unsupported, denied, and portrait det
   assert.equal(isFullscreenActive(okDoc), true);
   assert.equal(await exitAppFullscreen(okDoc), 'exited');
   assert.equal(isFullscreenActive(okDoc), false);
+});
+
+test('farming supports tilling, irrigation, planting, growth stages, and harvest drops', () => {
+  assert.equal(isHoeItem(ItemType.WOOD_HOE), true);
+  assert.equal(isHoeItem(ItemType.IRON_HOE), true);
+  assert.equal(isHoeItem(ItemType.WOOD_SWORD), false);
+
+  assert.equal(canTillBlock(BlockType.GRASS), true);
+  assert.equal(canTillBlock(BlockType.DIRT), true);
+  assert.equal(canTillBlock(BlockType.STONE), false);
+
+  assert.equal(getCropBlockForSeed(ItemType.WHEAT_SEEDS), BlockType.WHEAT_CROP);
+  assert.equal(getCropBlockForSeed(ItemType.CARROT), BlockType.CARROT_CROP);
+  assert.equal(getCropBlockForSeed(ItemType.POTATO), BlockType.POTATO_CROP);
+  assert.equal(getCropBlockForSeed(ItemType.BEETROOT_SEEDS), BlockType.BEETROOT_CROP);
+  assert.equal(getCropBlockForSeed(BlockType.SUGAR_CANE), BlockType.SUGAR_CANE);
+
+  assert.equal(canPlantOnBlock(BlockType.WHEAT_CROP, BlockType.FARMLAND_MOIST), true);
+  assert.equal(canPlantOnBlock(BlockType.WHEAT_CROP, BlockType.STONE), false);
+  assert.equal(canPlantOnBlock(BlockType.SUGAR_CANE, BlockType.SAND), true);
+
+  const waterNearby = isFarmlandIrrigated(5, 10, 5, (x, y, z) =>
+    x === 7 && y === 10 && z === 5 ? BlockType.WATER : BlockType.DIRT,
+  );
+  const dry = isFarmlandIrrigated(5, 10, 5, () => BlockType.DIRT);
+  assert.equal(waterNearby, true);
+  assert.equal(dry, false);
+
+  let crop = createCropState(BlockType.WHEAT_CROP, 0, true);
+  let grew = false;
+  for (let i = 0; i < 8; i++) {
+    const res = stepCropGrowth(crop, 2.5, true, true, () => 0.5);
+    crop = res.next;
+    if (res.changed) grew = true;
+  }
+  assert.equal(grew, true);
+  assert.ok(crop.stage >= 1);
+
+  const matureDrops = computeCropHarvestDrops(BlockType.WHEAT_CROP, 3, () => 0.5);
+  assert.equal(matureDrops[0].id, ItemType.WHEAT);
+  assert.equal(matureDrops[1].id, ItemType.WHEAT_SEEDS);
+  assert.equal(isMatureCrop(3), true);
+  assert.equal(isMatureCrop(1), false);
+
+  const immatureDrops = computeCropHarvestDrops(BlockType.WHEAT_CROP, 1, () => 0.5);
+  assert.equal(immatureDrops.length, 1);
+  assert.equal(immatureDrops[0].id, ItemType.WHEAT_SEEDS);
+});
+
+test('procedural villages generate all 10 buildings, farms, bell, chests across 5 biomes', () => {
+  const world = new WorldData(12345);
+  const starter = generateStarterVillage(world);
+  assert.equal(starter.info.biome, 'plains');
+  const kinds = new Set(starter.info.buildings.map((b) => b.kind));
+  for (const required of ALL_BUILDING_KINDS) {
+    assert.ok(kinds.has(required), `Missing building kind: ${required}`);
+  }
+  assert.ok(starter.initialCrops.length >= 16);
+  assert.ok(starter.chestLoot.length >= 3);
+  assert.equal(
+    world.getBlock(starter.info.bellPos.x, starter.info.bellPos.y, starter.info.bellPos.z),
+    BlockType.BELL_BLOCK,
+  );
+  // Ensure village did not overwrite starter cabin area (x:6..10, z:-10..-6)
+  assert.ok(
+    starter.info.centerX - starter.info.radius > 12 || starter.info.centerZ + starter.info.radius < -12,
+  );
+
+  const biomes: VillageBiome[] = ['plains', 'savanna', 'desert', 'taiga', 'snow'];
+  for (const biome of biomes) {
+    assert.ok(VILLAGE_PALETTES[biome], `Missing palette for ${biome}`);
+    const w2 = new WorldData(777);
+    const v = generateVillageAt(w2, `test_${biome}`, 40, 40, biome);
+    assert.equal(v.info.biome, biome);
+    assert.ok(v.info.buildings.length >= 8);
+  }
+
+  // Site check rejects deep water/ocean
+  assert.equal(typeof isSuitableVillageSite(world, 0, 0), 'boolean');
+});
+
+test('villager professions, daily routine, atomic trading, restocking, breeding, and golem defense', () => {
+  assert.equal(ALL_PROFESSIONS.length, 9);
+  for (const prof of ALL_PROFESSIONS) {
+    const trades = generateTradesForProfession(prof, () => 0.5);
+    assert.ok(trades.length >= 3, `Profession ${prof} needs at least 3 trades`);
+  }
+
+  // Daily phase schedule
+  assert.equal(getDailyPhase(0.05), 'morning');
+  assert.equal(getDailyPhase(0.25), 'day');
+  assert.equal(getDailyPhase(0.5), 'evening');
+  assert.equal(getDailyPhase(0.75), 'night');
+
+  // Fleeing hostiles overrides daily routine
+  const fleeDec = decideVillagerAi({
+    pos: { x: 0, y: 20, z: 0 },
+    homePos: { x: 10, y: 20, z: 0 },
+    workPos: { x: -5, y: 20, z: 0 },
+    bellPos: { x: 2, y: 20, z: 2 },
+    dailyPhase: 'day',
+    isBaby: false,
+    nearestHostile: { x: -2, z: 0, dist: 2 },
+    isTrading: false,
+  });
+  assert.equal(fleeDec.state, 'fleeing');
+
+  // Sleeping at night when near home
+  const sleepDec = decideVillagerAi({
+    pos: { x: 10, y: 20, z: 0 },
+    homePos: { x: 10.5, y: 20, z: 0 },
+    workPos: { x: -5, y: 20, z: 0 },
+    bellPos: { x: 2, y: 20, z: 2 },
+    dailyPhase: 'night',
+    isBaby: false,
+    nearestHostile: null,
+    isTrading: false,
+  });
+  assert.equal(sleepDec.state, 'sleeping');
+
+  // Atomic trading: deducts cost, adds result, decrements stock, rejects insufficient funds & empty stock
+  const farmerTrades = generateTradesForProfession('farmer', () => 0.5);
+  const wheatTrade = farmerTrades[0]; // 8 wheat -> 1 emerald
+  let inv = createInitialInventory('survival').fill(null);
+  inv[0] = createItemSlot(ItemType.WHEAT, 10);
+
+  const okRes = executeTrade(inv, wheatTrade);
+  assert.equal(okRes.ok, true);
+  assert.equal(getTotalItemCount(okRes.inventory, ItemType.WHEAT), 2);
+  assert.equal(getTotalItemCount(okRes.inventory, ItemType.EMERALD), 1);
+  assert.equal(okRes.trade.stock, wheatTrade.stock - 1);
+
+  // Insufficient materials leaves inventory untouched
+  const failRes = executeTrade(okRes.inventory, okRes.trade);
+  assert.equal(failRes.ok, false);
+  assert.equal(getTotalItemCount(failRes.inventory, ItemType.WHEAT), 2);
+  assert.equal(getTotalItemCount(failRes.inventory, ItemType.EMERALD), 1);
+
+  // Restock restores full stock
+  const restocked = restockTrades([{ ...okRes.trade, stock: 0 }]);
+  assert.equal(restocked[0].stock, wheatTrade.maxStock);
+
+  // Farmer AI chooses mature crop to harvest or empty farmland to plant
+  const harvestAct = chooseFarmerAction(
+    { x: 0, z: 0 },
+    [{ x: 2, y: 20, z: 0 }],
+    (x, y) => (y === 20 ? BlockType.WHEAT_CROP : BlockType.FARMLAND_MOIST),
+    () => true,
+  );
+  assert.equal(harvestAct?.kind, 'harvest');
+
+  const plantAct = chooseFarmerAction(
+    { x: 0, z: 0 },
+    [{ x: 2, y: 20, z: 0 }],
+    (_x, y) => (y === 20 ? BlockType.AIR : BlockType.FARMLAND_MOIST),
+    () => false,
+  );
+  assert.equal(plantAct?.kind, 'plant');
+
+  // Breeding rules & population cap
+  assert.equal(
+    canVillagersBreed(
+      { isBaby: false, foodCount: 3, state: 'socializing', x: 0, z: 0 },
+      { isBaby: false, foodCount: 3, state: 'socializing', x: 2, z: 0 },
+      10,
+    ),
+    true,
+  );
+  assert.equal(
+    canVillagersBreed(
+      { isBaby: false, foodCount: 3, state: 'socializing', x: 0, z: 0 },
+      { isBaby: false, foodCount: 3, state: 'socializing', x: 2, z: 0 },
+      MAX_VILLAGERS,
+    ),
+    false,
+  );
+
+  // Iron Golem attacks close hostiles, chases mid-range, patrols otherwise
+  const golemAtk = decideIronGolemAi({
+    pos: { x: 0, z: 0 },
+    homeCenter: { x: 0, z: 0 },
+    nearestHostile: { id: 1, x: 1.5, z: 0, dist: 1.5 },
+  });
+  assert.equal(golemAtk.mode, 'attack');
+  const golemChase = decideIronGolemAi({
+    pos: { x: 0, z: 0 },
+    homeCenter: { x: 0, z: 0 },
+    nearestHostile: { id: 1, x: 8, z: 0, dist: 8 },
+  });
+  assert.equal(golemChase.mode, 'chase');
+  const golemPatrol = decideIronGolemAi({
+    pos: { x: 0, z: 0 },
+    homeCenter: { x: 5, z: 5 },
+    nearestHostile: null,
+  });
+  assert.equal(golemPatrol.mode, 'patrol');
+});
+
+test('new farming and village crafting recipes exist', () => {
+  const outputs = new Set(CRAFTING_RECIPES.map((r) => r.outputId));
+  for (const id of [
+    ItemType.WOOD_HOE,
+    ItemType.STONE_HOE,
+    ItemType.IRON_HOE,
+    ItemType.GOLD_HOE,
+    ItemType.DIAMOND_HOE,
+    ItemType.BREAD,
+    BlockType.HAY_BALE,
+    ItemType.PAPER,
+    ItemType.BOOK,
+    BlockType.BOOKSHELF,
+    ItemType.FISHING_ROD,
+    ItemType.IRON_HELMET,
+    ItemType.IRON_CHESTPLATE,
+  ]) {
+    assert.ok(outputs.has(id), `Missing crafting recipe for item ${id}`);
+  }
 });

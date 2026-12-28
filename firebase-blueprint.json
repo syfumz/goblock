@@ -1,0 +1,290 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Room",
+      "description": "Shared multiplayer room metadata, world settings, host identity, and active player counter (no PII).",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-HJ-NP-Z2-9]{6}$",
+          "description": "Unique 6-character unambiguous room join code matching the document ID."
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the current room host."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "closed"],
+          "description": "Room availability status."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["survival", "creative"],
+          "description": "Shared world game mode."
+        },
+        "seed": {
+          "type": "integer",
+          "description": "Deterministic world generation seed (immutable)."
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "description": "Maximum allowed concurrent players (2 to 16)."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Current active player count maintained atomically via transactions (0 to 16)."
+        },
+        "timeOfDay": {
+          "type": "number",
+          "description": "Normalized world time cycle between 0 and 1."
+        },
+        "dayCount": {
+          "type": "integer",
+          "description": "Current in-game day number (>= 1)."
+        },
+        "weather": {
+          "type": "string",
+          "enum": ["clear", "rain"],
+          "description": "Current world weather state."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last room metadata update."
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostId",
+        "status",
+        "mode",
+        "seed",
+        "maxPlayers",
+        "playerCount",
+        "timeOfDay",
+        "dayCount",
+        "weather",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "Live multiplayer avatar state and heartbeat presence for a single room member (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID (immutable)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "description": "Sanitized in-game display name."
+        },
+        "skinColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Hex color for the voxel avatar shirt."
+        },
+        "x": { "type": "number", "description": "World X coordinate." },
+        "y": { "type": "number", "description": "World Y coordinate." },
+        "z": { "type": "number", "description": "World Z coordinate." },
+        "yaw": { "type": "number", "description": "Horizontal facing angle in radians." },
+        "pitch": { "type": "number", "description": "Vertical look angle in radians." },
+        "walking": { "type": "boolean", "description": "Walking animation flag." },
+        "jumping": { "type": "boolean", "description": "Airborne animation flag." },
+        "sprinting": { "type": "boolean", "description": "Sprinting animation flag." },
+        "heldItemId": { "type": "integer", "description": "Currently held block/item ID." },
+        "swingSeq": { "type": "integer", "description": "Monotonic swing animation counter." },
+        "isHost": { "type": "boolean", "description": "Whether this player is the current host." },
+        "connected": { "type": "boolean", "description": "Current connection presence flag." },
+        "spawnIndex": { "type": "integer", "description": "Assigned spawn ring slot (0 to 15)." },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player joined (immutable)."
+        },
+        "lastSeen": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server heartbeat timestamp used for inactive player detection."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "skinColor",
+        "x",
+        "y",
+        "z",
+        "yaw",
+        "pitch",
+        "walking",
+        "jumping",
+        "sprinting",
+        "heldItemId",
+        "swingSeq",
+        "isHost",
+        "connected",
+        "spawnIndex",
+        "joinedAt",
+        "lastSeen"
+      ]
+    },
+    "WorldChange": {
+      "title": "WorldChange",
+      "description": "Coordinate-keyed block or door state delta with monotonic sequence ordering.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["block", "door"],
+          "description": "Type of coordinate mutation."
+        },
+        "x": { "type": "integer", "description": "Voxel X coordinate." },
+        "y": { "type": "integer", "description": "Voxel Y coordinate." },
+        "z": { "type": "integer", "description": "Voxel Z coordinate." },
+        "blockId": { "type": "integer", "description": "Resulting BlockType ID (0 for air or door events)." },
+        "open": { "type": "boolean", "description": "Door open state (false for block events)." },
+        "seq": { "type": "integer", "description": "Monotonically increasing sequence number for conflict resolution." },
+        "byUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the player who applied this change."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last edit."
+        }
+      },
+      "required": ["kind", "x", "y", "z", "blockId", "open", "seq", "byUid", "updatedAt"]
+    },
+    "RoomChest": {
+      "title": "RoomChest",
+      "description": "Shared 27-slot chest container keyed by voxel coordinates.",
+      "type": "object",
+      "properties": {
+        "x": { "type": "integer", "description": "Chest X coordinate." },
+        "y": { "type": "integer", "description": "Chest Y coordinate." },
+        "z": { "type": "integer", "description": "Chest Z coordinate." },
+        "slots": {
+          "type": "array",
+          "description": "Fixed 27-slot chest array (each entry null or { blockId, count, durability? })."
+        },
+        "seq": { "type": "integer", "description": "Monotonic update sequence number." },
+        "byUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the player who last updated this chest."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": ["x", "y", "z", "slots", "seq", "byUid", "updatedAt"]
+    },
+    "RoomDrop": {
+      "title": "RoomDrop",
+      "description": "Dropped world item supporting atomic transactional pickup to prevent duplication.",
+      "type": "object",
+      "properties": {
+        "dropId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]{6,64}$",
+          "description": "Unique drop identifier matching the document ID."
+        },
+        "itemId": { "type": "integer", "description": "Block/Item ID." },
+        "count": { "type": "integer", "description": "Stack count (1 to 64)." },
+        "durability": { "type": "integer", "description": "Optional remaining durability (0 to 5000)." },
+        "x": { "type": "number", "description": "Drop X coordinate." },
+        "y": { "type": "number", "description": "Drop Y coordinate." },
+        "z": { "type": "number", "description": "Drop Z coordinate." },
+        "vy": { "type": "number", "description": "Initial vertical velocity." },
+        "byUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the player who dropped this item (immutable)."
+        },
+        "claimedBy": {
+          "type": ["string", "null"],
+          "description": "Null while unclaimed; atomically set to picker UID in a Firestore transaction."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last claim update."
+        }
+      },
+      "required": [
+        "dropId",
+        "itemId",
+        "count",
+        "x",
+        "y",
+        "z",
+        "vy",
+        "byUid",
+        "claimedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Top-level room metadata keyed by 6-character room code. Listing rooms is disallowed to prevent enumeration."
+    },
+    "/rooms/{roomId}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Per-player live transform, animation state, and heartbeat presence inside a room."
+    },
+    "/rooms/{roomId}/worldChanges/{changeId}": {
+      "schema": { "$ref": "#/entities/WorldChange" },
+      "description": "Coordinate-keyed block and door delta documents synchronized incrementally via onSnapshot."
+    },
+    "/rooms/{roomId}/chests/{chestId}": {
+      "schema": { "$ref": "#/entities/RoomChest" },
+      "description": "Shared 27-slot chest inventories keyed by world coordinates."
+    },
+    "/rooms/{roomId}/drops/{dropId}": {
+      "schema": { "$ref": "#/entities/RoomDrop" },
+      "description": "Dropped world items with transactional single-winner claiming."
+    }
+  }
+}

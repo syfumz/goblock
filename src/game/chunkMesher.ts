@@ -145,6 +145,7 @@ function toGeometry(buf: MeshBuffers): THREE.BufferGeometry | null {
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uvs, 2));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(buf.colors, 3));
   geo.setIndex(buf.indices);
+  geo.computeBoundingBox();
   geo.computeBoundingSphere();
   return geo;
 }
@@ -161,12 +162,24 @@ function vertexAO(side1: boolean, side2: boolean, corner: boolean): number {
 
 export interface ChunkMeshOptions {
   enableAO?: boolean;
+  getCropStage?: (x: number, y: number, z: number) => number;
+  isDoorOpen?: (x: number, y: number, z: number) => boolean;
 }
 
 export interface ChunkGeometries {
   opaque: THREE.BufferGeometry | null;
   cutout: THREE.BufferGeometry | null;
   water: THREE.BufferGeometry | null;
+}
+
+function isCrossPlantBlock(id: BlockType): boolean {
+  return (
+    id === BlockType.WHEAT_CROP ||
+    id === BlockType.CARROT_CROP ||
+    id === BlockType.POTATO_CROP ||
+    id === BlockType.BEETROOT_CROP ||
+    id === BlockType.SUGAR_CANE
+  );
 }
 
 export function buildChunkMesh(
@@ -176,7 +189,14 @@ export function buildChunkMesh(
   options: ChunkMeshOptions = {},
 ): ChunkGeometries {
   const enableAO = options.enableAO !== false;
+  const getCropStage = options.getCropStage;
+  const isDoorOpen = options.isDoorOpen;
   world.generateChunk(cx, cz);
+  // Ensure immediate edge neighbors exist in data so chunk border faces stitch cleanly with zero seams/holes
+  world.generateChunk(cx - 1, cz);
+  world.generateChunk(cx + 1, cz);
+  world.generateChunk(cx, cz - 1);
+  world.generateChunk(cx, cz + 1);
   const opaqueBuf = createBuffers();
   const cutoutBuf = createBuffers();
   const waterBuf = createBuffers();
@@ -215,6 +235,41 @@ export function buildChunkMesh(
     return 1.0;
   };
 
+  const pushCrossQuad = (wx: number, y: number, wz: number, tileIdx: number, h: number) => {
+    const tx = tileIdx % ATLAS_GRID;
+    const ty = Math.floor(tileIdx / ATLAS_GRID);
+    const u0 = tx * tileStep + inset;
+    const u1 = (tx + 1) * tileStep - inset;
+    const v1 = 1 - ty * tileStep - inset;
+    const v0 = 1 - (ty + 1) * tileStep + inset;
+    const sky = getSkyLightFactor(wx, y, wz);
+    const pairs: [[number, number], [number, number]][] = [
+      [[0.12, 0.12], [0.88, 0.88]],
+      [[0.88, 0.12], [0.12, 0.88]],
+    ];
+    for (const [[x0, z0], [x1, z1]] of pairs) {
+      for (const flip of [false, true]) {
+        const bv = cutoutBuf.positions.length / 3;
+        const ax = flip ? x1 : x0;
+        const az = flip ? z1 : z0;
+        const bx = flip ? x0 : x1;
+        const bz = flip ? z0 : z1;
+        cutoutBuf.positions.push(
+          wx + ax, y, wz + az,
+          wx + bx, y, wz + bz,
+          wx + bx, y + h, wz + bz,
+          wx + ax, y + h, wz + az,
+        );
+        cutoutBuf.normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+        cutoutBuf.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
+        for (let k = 0; k < 4; k++) {
+          cutoutBuf.colors.push(sky, sky, sky);
+        }
+        cutoutBuf.indices.push(bv, bv + 1, bv + 2, bv, bv + 2, bv + 3);
+      }
+    }
+  };
+
   for (let y = 0; y < WORLD_HEIGHT; y++) {
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       const wz = baseZ + lz;
@@ -224,11 +279,59 @@ export function buildChunkMesh(
         if (blockId === BlockType.AIR) continue;
 
         const def = getBlockDef(blockId);
+        if (isCrossPlantBlock(blockId)) {
+          const st = blockId === BlockType.SUGAR_CANE ? 3 : (getCropStage?.(wx, y, wz) ?? 2);
+          const h = blockId === BlockType.SUGAR_CANE ? 1.0 : 0.28 + Math.min(3, Math.max(0, st)) * 0.22;
+          pushCrossQuad(wx, y, wz, def.textures.side, h);
+          continue;
+        }
+
+        // Open doors swing flat against the +X side edge so the doorway is visibly clear
+        if (blockId === BlockType.DOOR && isDoorOpen?.(wx, y, wz)) {
+          const tileIdx = def.textures.side;
+          const tx = tileIdx % ATLAS_GRID;
+          const ty = Math.floor(tileIdx / ATLAS_GRID);
+          const u0 = tx * tileStep + inset;
+          const u1 = (tx + 1) * tileStep - inset;
+          const v1 = 1 - ty * tileStep - inset;
+          const v0 = 1 - (ty + 1) * tileStep + inset;
+          const sky = getSkyLightFactor(wx, y, wz);
+          const x0 = wx + 0.86;
+          const x1 = wx + 0.99;
+          for (const sideX of [x0, x1]) {
+            const flip = sideX === x0;
+            const bv = cutoutBuf.positions.length / 3;
+            const az = flip ? wz + 1 : wz;
+            const bz = flip ? wz : wz + 1;
+            cutoutBuf.positions.push(
+              sideX, y, az,
+              sideX, y, bz,
+              sideX, y + 1, bz,
+              sideX, y + 1, az,
+            );
+            const nxDir = flip ? -1 : 1;
+            cutoutBuf.normals.push(nxDir, 0, 0, nxDir, 0, 0, nxDir, 0, 0, nxDir, 0, 0);
+            cutoutBuf.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
+            for (let k = 0; k < 4; k++) {
+              cutoutBuf.colors.push(sky * 0.86, sky * 0.86, sky * 0.86);
+            }
+            cutoutBuf.indices.push(bv, bv + 1, bv + 2, bv, bv + 2, bv + 3);
+          }
+          continue;
+        }
+
         const isFluid = def.fluid;
         const target = isFluid ? waterBuf : def.cutout ? cutoutBuf : opaqueBuf;
 
-        // Slightly lower surface of top water blocks for crisp shoreline look
-        const waterTopDrop = isFluid && world.getBlock(wx, y + 1, wz) === BlockType.AIR ? 0.14 : 0;
+        // Slightly lower surface of top water / farmland / path blocks for crisp Minecraft look
+        const waterTopDrop =
+          isFluid && world.getBlock(wx, y + 1, wz) === BlockType.AIR
+            ? 0.14
+            : blockId === BlockType.FARMLAND || blockId === BlockType.FARMLAND_MOIST || blockId === BlockType.PATH_BLOCK
+              ? 0.06
+              : blockId === BlockType.BED_BLOCK
+                ? 0.42
+                : 0;
 
         for (let fi = 0; fi < FACES.length; fi++) {
           const face = FACES[fi];

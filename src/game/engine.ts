@@ -3,7 +3,50 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { getBlockDef, HOTBAR_SIZE, isPlaceableBlock } from './blocks';
 import { buildChunkMesh } from './chunkMesher';
 import { SoundEngine } from './audio';
-import { createMobRig, createPlayerRig, MobRig, PlayerRig } from './entities';
+import {
+  createIronGolemRig,
+  createMobRig,
+  createPlayerRig,
+  createRemotePlayerRig,
+  createVillagerRig,
+  IronGolemRig,
+  MobRig,
+  PlayerRig,
+  RemotePlayerRig,
+  VillagerRig,
+} from './entities';
+import { lerpAngle, NetDropItem, RemotePlayerState } from './netProtocol';
+import {
+  canPlantOnBlock,
+  canTillBlock,
+  computeCropHarvestDrops,
+  createCropState,
+  getCropBlockForSeed,
+  isCropBlock,
+  isFarmlandIrrigated,
+  isHoeItem,
+  isMatureCrop,
+  stepCropGrowth,
+} from './farming';
+import {
+  ALL_PROFESSIONS,
+  canVillagersBreed,
+  chooseFarmerAction,
+  decideIronGolemAi,
+  decideVillagerAi,
+  executeTrade,
+  generateTradesForProfession,
+  getDailyPhase,
+  MAX_GOLEMS,
+  MAX_VILLAGERS,
+  restockTrades,
+  VILLAGER_PROFESSIONS,
+} from './villagerAi';
+import {
+  findVillageCandidateInRegion,
+  generateStarterVillage,
+  generateVillageAt,
+} from './villages';
 import {
   AI_FAR_THROTTLE_DIST,
   canTameWithItem,
@@ -77,21 +120,30 @@ import {
 } from './graphicsConfig';
 import {
   ActiveStation,
+  ActiveVillagerHud,
   AppScreen,
   BlockType,
   CameraMode,
+  CropState,
+  DailyPhase,
   EnemyKind,
   FurnaceState,
   GameMode,
   GameSettings,
   HudSnapshot,
   InventorySlot,
+  IronGolemSaveData,
   ItemType,
   MobKind,
   MobState,
   RunStats,
   SaveData,
   TargetBlockInfo,
+  VillageInfo,
+  VillagerProfession,
+  VillagerSaveData,
+  VillagerState,
+  VillageTrade,
   WeatherType,
 } from './types';
 import { CHUNK_SIZE, chunkKey, editKey, WORLD_HEIGHT, WorldData, worldToChunk } from './worldData';
@@ -136,6 +188,50 @@ interface ActiveMob {
   lastMoveZ: number;
 }
 
+interface ActiveVillager {
+  id: number;
+  name: string;
+  villageId: string;
+  profession: VillagerProfession;
+  rig: VillagerRig;
+  body: PhysicsBody;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  state: VillagerState;
+  stateTimer: number;
+  isBaby: boolean;
+  babyAge: number;
+  homePos: { x: number; y: number; z: number };
+  workPos: { x: number; y: number; z: number };
+  foodCount: number;
+  breedCooldown: number;
+  walkPhase: number;
+  flashTimer: number;
+  farmCooldown: number;
+  aiThrottleAcc: number;
+  lastMoveX: number;
+  lastMoveZ: number;
+  trades: VillageTrade[];
+}
+
+interface ActiveIronGolem {
+  id: number;
+  villageId: string;
+  rig: IronGolemRig;
+  body: PhysicsBody;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  attackCooldown: number;
+  swingTimer: number;
+  walkPhase: number;
+  patrolTimer: number;
+  patrolX: number;
+  patrolZ: number;
+  flashTimer: number;
+}
+
 interface Projectile {
   mesh: THREE.Mesh;
   x: number;
@@ -150,6 +246,9 @@ interface Projectile {
 
 interface DropItem {
   mesh: THREE.Mesh;
+  dropId?: string;
+  pickupPending?: boolean;
+  pickupRetryAt?: number;
   blockId: number;
   count: number;
   durability?: number;
@@ -158,6 +257,30 @@ interface DropItem {
   z: number;
   vy: number;
   age: number;
+}
+
+interface RemotePlayerEntity {
+  id: string;
+  name: string;
+  skinColor: string;
+  rig: RemotePlayerRig;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  targetYaw: number;
+  targetPitch: number;
+  walking: boolean;
+  jumping: boolean;
+  sprinting: boolean;
+  heldItemId: number;
+  swingTimer: number;
+  walkPhase: number;
+  lastSwingSeq: number;
 }
 
 interface Particle {
@@ -198,6 +321,24 @@ export interface EngineCallbacks {
   onStationOpen: () => void;
   onIconsReady: (icons: Record<number, string>) => void;
   onSaveComplete: (savedAt: number) => void;
+  onNetPlayerMove?: (state: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+    walking: boolean;
+    jumping: boolean;
+    sprinting: boolean;
+    heldItemId: number;
+  }) => void;
+  onNetPlayerSwing?: () => void;
+  onNetBlockEdit?: (x: number, y: number, z: number, blockId: number) => void;
+  onNetDoorToggle?: (x: number, y: number, z: number, open: boolean) => void;
+  onNetChestUpdate?: (x: number, y: number, z: number, slots: (InventorySlot | null)[]) => void;
+  onNetDropSpawn?: (itemId: number, count: number, x: number, y: number, z: number, vy: number, durability?: number) => void;
+  onNetDropPickup?: (dropId: string) => void;
+  onNetWorldTime?: (timeOfDay: number, dayCount: number, weather: WeatherType) => void;
 }
 
 export class GoblockEngine {
@@ -317,8 +458,30 @@ export class GoblockEngine {
   private selectedSlot = 0;
   private furnaces = new Map<string, FurnaceState>();
   private chests = new Map<string, (InventorySlot | null)[]>();
+  private openDoors = new Set<string>();
   private activeStation: ActiveStation | null = null;
   private furnaceHudAcc = 0;
+
+  // Multiplayer state
+  private isMultiplayer = false;
+  private isMpHost = false;
+  private remotePlayers = new Map<string, RemotePlayerEntity>();
+  private netMoveAcc = 0;
+  private netTimeAcc = 0;
+  private lastSentMoveSig = '';
+
+  // Village, Villager, Iron Golem, and Farming state
+  private villages: VillageInfo[] = [];
+  private villagers: ActiveVillager[] = [];
+  private golems: ActiveIronGolem[] = [];
+  private crops = new Map<string, CropState>();
+  private checkedVillageRegions = new Set<string>();
+  private nextVillagerId = 1;
+  private nextGolemId = 1;
+  private activeVillagerId: number | null = null;
+  private lastDailyPhase: DailyPhase = 'day';
+  private cropTickAcc = 0;
+  private regionCheckAcc = 0;
 
   // Mining target
   private targetBlock: TargetBlockInfo | null = null;
@@ -745,9 +908,20 @@ export class GoblockEngine {
     return Math.max(12, this.settings.renderDistance * CHUNK_SIZE * 0.52);
   }
 
-  private resetPlayerToSpawn() {
-    const sx = 2.5;
-    const sz = 2.5;
+  private resetPlayerToSpawn(spawnIndex = 0) {
+    const offsets: [number, number][] = [
+      [0, 0],
+      [3.2, 1.0],
+      [-3.2, 1.0],
+      [1.8, 3.4],
+      [-1.8, 3.4],
+      [4.2, -1.8],
+      [-4.2, -1.8],
+      [0, 4.2],
+    ];
+    const [ox, oz] = offsets[spawnIndex % offsets.length];
+    const sx = 2.5 + ox;
+    const sz = 2.5 + oz;
     // Check highest solid surface across player's footprint so player can never spawn buried in a slope
     const sy = Math.max(
       this.world.getSurfaceY(sx, sz),
@@ -763,7 +937,8 @@ export class GoblockEngine {
     this.playerBody.vy = 0;
     this.playerBody.vz = 0;
     this.playerBody.onGround = true;
-    this.yaw = -0.32; // face slightly right toward the starter cabin & oak trees vista
+    // Face player 0 toward cabin/vista; joining players face slightly back toward host
+    this.yaw = spawnIndex === 0 ? -0.32 : Math.atan2(sx - 2.5, sz - 2.5);
     this.pitch = -0.05;
   }
 
@@ -796,6 +971,8 @@ export class GoblockEngine {
 
     const geos = buildChunkMesh(this.world, cx, cz, {
       enableAO: this.settings.ambientOcclusion,
+      getCropStage: (x, y, z) => this.crops.get(editKey(x, y, z))?.stage ?? 2,
+      isDoorOpen: (x, y, z) => this.openDoors.has(editKey(x, y, z)),
     });
     const next: ChunkMeshes = {};
     const shadowsEnabled = !this.isSoftwareGl && getShadowMapSize(this.settings.shadowQuality) > 0;
@@ -804,6 +981,7 @@ export class GoblockEngine {
       const m = new THREE.Mesh(geos.opaque, this.opaqueMat);
       m.receiveShadow = true;
       m.castShadow = shadowsEnabled;
+      m.frustumCulled = true;
       this.chunkGroup.add(m);
       next.opaque = m;
     }
@@ -811,12 +989,14 @@ export class GoblockEngine {
       const m = new THREE.Mesh(geos.cutout, this.cutoutMat);
       m.receiveShadow = true;
       m.castShadow = shadowsEnabled;
+      m.frustumCulled = true;
       this.chunkGroup.add(m);
       next.cutout = m;
     }
     if (geos.water) {
       const m = new THREE.Mesh(geos.water, this.waterMat);
       m.renderOrder = 2;
+      m.frustumCulled = true;
       this.chunkGroup.add(m);
       next.water = m;
     }
@@ -866,11 +1046,16 @@ export class GoblockEngine {
     this.sound.playClick();
     this.mode = mode;
     this.isFlying = false;
+    this.isMultiplayer = false;
+    this.isMpHost = false;
+    this.clearRemotePlayers();
+    this.openDoors.clear();
     this.clearEnemiesAndDrops();
     this.clearAllChunks();
     this.furnaces.clear();
     this.chests.clear();
     this.activeStation = null;
+    this.clearVillagesAndCrops();
     this.world = new WorldData(customSeed ?? Math.floor(Math.random() * 90000) + 1000);
     this.inventory = createInitialInventory(mode);
     this.selectedSlot = 0;
@@ -882,6 +1067,7 @@ export class GoblockEngine {
       hungerTickAcc: 0,
       regenTickAcc: 0,
     };
+    this.lastDailyPhase = getDailyPhase(this.survival.timeOfDay);
     this.stats = {
       blocksMined: 0,
       blocksPlaced: 0,
@@ -891,6 +1077,7 @@ export class GoblockEngine {
     };
     this.weather = 'clear';
     this.sound.setRaining(false);
+    this.generateAndPopulateStarterVillage();
     this.resetPlayerToSpawn();
     const startCount = (this.settings.renderDistance * 2 + 1) ** 2;
     this.updateChunksAround(this.playerBody.x, this.playerBody.z, startCount);
@@ -898,6 +1085,7 @@ export class GoblockEngine {
     this.updateHeldBlockVisual();
     this.setScreen('playing');
     this.inventoryOpen = false;
+    this.activeVillagerId = null;
     this.clearInputs();
     this.emitHud();
   }
@@ -911,11 +1099,16 @@ export class GoblockEngine {
     this.settings = { ...this.settings, ...save.settings };
     this.applySettings(this.settings);
 
+    this.isMultiplayer = false;
+    this.isMpHost = false;
+    this.clearRemotePlayers();
+    this.openDoors.clear();
     this.clearEnemiesAndDrops();
     this.clearAllChunks();
     this.furnaces.clear();
     this.chests.clear();
     this.activeStation = null;
+    this.clearVillagesAndCrops();
     if (save.furnaces) {
       for (const [k, st] of save.furnaces) {
         this.furnaces.set(k, {
@@ -938,6 +1131,30 @@ export class GoblockEngine {
       }
     }
     this.world = new WorldData(save.seed, save.edits);
+    if (save.crops) {
+      for (const [k, cs] of save.crops) {
+        this.crops.set(k, { ...cs });
+      }
+    }
+    if (save.villages && save.villages.length > 0) {
+      this.villages = save.villages.map((v) => ({
+        ...v,
+        buildings: v.buildings.map((b) => ({ ...b })),
+        farmPlots: v.farmPlots.map((p) => ({ ...p })),
+      }));
+      if (save.villagers) {
+        for (const vd of save.villagers) {
+          this.spawnVillagerFromSave(vd);
+        }
+      }
+      if (save.ironGolems) {
+        for (const gd of save.ironGolems) {
+          this.spawnIronGolemAt(gd.villageId, gd.x, gd.y, gd.z, gd.id, gd.hp);
+        }
+      }
+    } else {
+      this.generateAndPopulateStarterVillage();
+    }
     this.inventory = save.inventory.length === 36 ? save.inventory : createInitialInventory(save.mode);
     this.selectedSlot = Math.max(0, Math.min(HOTBAR_SIZE - 1, save.selectedSlot || 0));
     this.survival = {
@@ -948,6 +1165,7 @@ export class GoblockEngine {
       hungerTickAcc: 0,
       regenTickAcc: 0,
     };
+    this.lastDailyPhase = getDailyPhase(this.survival.timeOfDay);
     this.weather = save.weather || 'clear';
     this.sound.setRaining(this.weather === 'rain');
     this.stats = save.stats ?? this.stats;
@@ -968,6 +1186,7 @@ export class GoblockEngine {
     this.updateHeldBlockVisual();
     this.setScreen('playing');
     this.inventoryOpen = false;
+    this.activeVillagerId = null;
     this.clearInputs();
     this.emitHud();
     return true;
@@ -1020,11 +1239,44 @@ export class GoblockEngine {
   public setInventoryOpen(open: boolean) {
     this.inventoryOpen = open;
     if (open) {
+      this.activeVillagerId = null;
       this.exitPointerLock();
       this.clearInputs();
     } else {
       this.activeStation = null;
     }
+    this.emitHud();
+  }
+
+  public executeVillagerTrade(tradeId: string): { ok: boolean; reason?: string } {
+    if (this.activeVillagerId === null) return { ok: false, reason: 'Tidak ada penduduk' };
+    const v = this.villagers.find((x) => x.id === this.activeVillagerId);
+    if (!v) return { ok: false, reason: 'Penduduk tidak ditemukan' };
+    const idx = v.trades.findIndex((t) => t.id === tradeId);
+    if (idx < 0) return { ok: false, reason: 'Penawaran tidak tersedia' };
+    const res = executeTrade(this.inventory, v.trades[idx]);
+    if (!res.ok) {
+      return { ok: false, reason: res.reason };
+    }
+    this.inventory = res.inventory;
+    v.trades[idx] = res.trade;
+    if (
+      res.trade.costId === ItemType.BREAD ||
+      res.trade.costId === ItemType.CARROT ||
+      res.trade.costId === ItemType.POTATO ||
+      res.trade.costId === ItemType.WHEAT
+    ) {
+      v.foodCount += 2;
+    }
+    this.sound.playPickup();
+    this.spawnParticles(v.body.x, v.body.y + 1.5, v.body.z, '#10b981', 10);
+    this.updateHeldBlockVisual();
+    this.emitHud();
+    return { ok: true };
+  }
+
+  public closeTrading() {
+    this.activeVillagerId = null;
     this.emitHud();
   }
 
@@ -1106,12 +1358,14 @@ export class GoblockEngine {
 
   public updateChest(nextChest: (InventorySlot | null)[], nextInventory: (InventorySlot | null)[]) {
     if (!this.activeStation || this.activeStation.kind !== 'chest') return;
-    const key = editKey(this.activeStation.x, this.activeStation.y, this.activeStation.z);
-    this.chests.set(
-      key,
-      nextChest.map((s) => (s ? { ...s } : null)),
-    );
+    const { x, y, z } = this.activeStation;
+    const key = editKey(x, y, z);
+    const cloned = nextChest.map((s) => (s ? { ...s } : null));
+    this.chests.set(key, cloned);
     this.inventory = nextInventory.map((s) => (s ? { ...s } : null));
+    if (this.isMultiplayer) {
+      this.callbacks.onNetChestUpdate?.(x, y, z, cloned);
+    }
     this.updateHeldBlockVisual();
     this.emitHud();
   }
@@ -1260,6 +1514,33 @@ export class GoblockEngine {
       settings: this.settings,
       furnaces: Array.from(this.furnaces.entries()),
       chests: Array.from(this.chests.entries()),
+      villages: this.villages,
+      villagers: this.villagers.map((v): VillagerSaveData => ({
+        id: v.id,
+        name: v.name,
+        villageId: v.villageId,
+        profession: v.profession,
+        x: v.body.x,
+        y: v.body.y,
+        z: v.body.z,
+        hp: v.hp,
+        maxHp: v.maxHp,
+        isBaby: v.isBaby,
+        babyAge: v.babyAge,
+        homePos: v.homePos,
+        workPos: v.workPos,
+        foodCount: v.foodCount,
+        trades: v.trades,
+      })),
+      ironGolems: this.golems.map((g): IronGolemSaveData => ({
+        id: g.id,
+        villageId: g.villageId,
+        x: g.body.x,
+        y: g.body.y,
+        z: g.body.z,
+        hp: g.hp,
+      })),
+      crops: Array.from(this.crops.entries()),
     };
     const ok = await saveGame(data);
     if (ok) {
@@ -1486,7 +1767,10 @@ export class GoblockEngine {
     this.ridingMobId = null;
     for (const p of this.projectiles) this.scene.remove(p.mesh);
     this.projectiles = [];
-    for (const d of this.drops) this.scene.remove(d.mesh);
+    for (const d of this.drops) {
+      this.scene.remove(d.mesh);
+      (d.mesh.material as THREE.Material).dispose();
+    }
     this.drops = [];
   }
 
@@ -1562,7 +1846,13 @@ export class GoblockEngine {
     itemId: number,
     count = 1,
     durability?: number,
+    netDropId?: string,
+    initialVy = 3.2,
   ) {
+    if (this.isMultiplayer && !netDropId) {
+      this.callbacks.onNetDropSpawn?.(itemId, count, x, y, z, initialVy, durability);
+      return;
+    }
     const def = getItemDef(itemId);
     const mat = new THREE.MeshStandardMaterial({ color: def.mapColor, roughness: 0.78 });
     const mesh = new THREE.Mesh(this.dropGeo, mat);
@@ -1570,13 +1860,16 @@ export class GoblockEngine {
     this.scene.add(mesh);
     this.drops.push({
       mesh,
+      dropId: netDropId,
+      pickupPending: false,
+      pickupRetryAt: 0,
       blockId: itemId,
       count,
       durability,
       x,
       y,
       z,
-      vy: 3.2,
+      vy: initialVy,
       age: 0,
     });
   }
@@ -1597,7 +1890,7 @@ export class GoblockEngine {
   }
 
   private tryInteractOrUse(bx?: number, by?: number, bz?: number, hitBlockId?: BlockType): boolean {
-    if (this.screen !== 'playing' || this.inventoryOpen) return false;
+    if (this.screen !== 'playing' || this.inventoryOpen || this.activeVillagerId !== null) return false;
 
     // Dismount riding horse on tap/RMB if not looking at an interactive block
     if (this.ridingMobId !== null) {
@@ -1608,6 +1901,11 @@ export class GoblockEngine {
         this.emitHud();
         return true;
       }
+    }
+
+    // Prioritize interacting with Villagers to open Trading modal
+    if (this.tryInteractWithVillager()) {
+      return true;
     }
 
     // Prioritize interacting with Animals (milk, shear, tame, breed, mount horse)
@@ -1657,8 +1955,17 @@ export class GoblockEngine {
         return true;
       }
       if (def.interactive === 'door') {
+        const key = editKey(tx, ty, tz);
+        const nextOpen = !this.openDoors.has(key);
+        if (nextOpen) this.openDoors.add(key);
+        else this.openDoors.delete(key);
+        this.rebuildChunk(worldToChunk(tx), worldToChunk(tz));
         this.swingTimer = 0.18;
         this.sound.playBlockPlace('wood');
+        if (this.isMultiplayer) {
+          this.callbacks.onNetDoorToggle?.(tx, ty, tz, nextOpen);
+          this.callbacks.onNetPlayerSwing?.();
+        }
         return true;
       }
     }
@@ -1666,6 +1973,60 @@ export class GoblockEngine {
     const slot = this.inventory[this.selectedSlot];
     if (!slot) return false;
     const itemDef = getItemDef(slot.blockId);
+
+    // Farming: Hoe tills GRASS/DIRT/PATH_BLOCK -> FARMLAND
+    if (
+      tx !== undefined &&
+      ty !== undefined &&
+      tz !== undefined &&
+      bid !== undefined &&
+      isHoeItem(slot.blockId) &&
+      canTillBlock(bid) &&
+      this.world.getBlock(tx, ty + 1, tz) === BlockType.AIR
+    ) {
+      const moist = isFarmlandIrrigated(tx, ty, tz, (x, y, z) => this.world.getBlock(x, y, z));
+      const nextBlock = moist ? BlockType.FARMLAND_MOIST : BlockType.FARMLAND;
+      const dirty = this.world.setBlock(tx, ty, tz, nextBlock);
+      for (const dk of dirty) {
+        const [cxStr, czStr] = dk.split(',');
+        this.rebuildChunk(Number(cxStr), Number(czStr));
+      }
+      this.damageHeldToolInSurvival();
+      this.sound.playBlockBreak('dirt');
+      this.spawnParticles(tx + 0.5, ty + 1.0, tz + 0.5, '#7a5230', 6);
+      this.swingTimer = 0.2;
+      this.emitHud();
+      return true;
+    }
+
+    // Farming: Planting seeds / carrot / potato / beetroot / sugar cane
+    const cropBlock = getCropBlockForSeed(slot.blockId);
+    if (
+      tx !== undefined &&
+      ty !== undefined &&
+      tz !== undefined &&
+      bid !== undefined &&
+      cropBlock !== null &&
+      canPlantOnBlock(cropBlock, bid) &&
+      this.world.getBlock(tx, ty + 1, tz) === BlockType.AIR
+    ) {
+      const res = consumeFromSlot(this.inventory, this.selectedSlot, this.mode, 1);
+      if (res.consumed) {
+        this.inventory = res.slots;
+        const moist = isFarmlandIrrigated(tx, ty, tz, (x, y, z) => this.world.getBlock(x, y, z));
+        this.crops.set(editKey(tx, ty + 1, tz), createCropState(cropBlock, 0, moist));
+        const dirty = this.world.setBlock(tx, ty + 1, tz, cropBlock);
+        for (const dk of dirty) {
+          const [cxStr, czStr] = dk.split(',');
+          this.rebuildChunk(Number(cxStr), Number(czStr));
+        }
+        this.sound.playBlockPlace('grass');
+        this.swingTimer = 0.18;
+        this.updateHeldBlockVisual();
+        this.emitHud();
+        return true;
+      }
+    }
 
     // Eating food (Raw or Cooked) in survival
     if (itemDef.foodHunger && this.mode === 'survival') {
@@ -1971,6 +2332,10 @@ export class GoblockEngine {
     this.sound.playBlockPlace(def.sound);
     this.swingTimer = 0.2;
     this.stats.blocksPlaced += 1;
+    if (this.isMultiplayer) {
+      this.callbacks.onNetBlockEdit?.(px, py, pz, blockToPlace);
+      this.callbacks.onNetPlayerSwing?.();
+    }
     this.updateHeldBlockVisual();
     this.emitHud();
   }
@@ -2008,6 +2373,7 @@ export class GoblockEngine {
     }
 
     const dirty = this.world.setBlock(x, y, z, BlockType.AIR);
+    this.openDoors.delete(key);
     for (const dk of dirty) {
       const [cxStr, czStr] = dk.split(',');
       this.rebuildChunk(Number(cxStr), Number(czStr));
@@ -2018,9 +2384,24 @@ export class GoblockEngine {
     this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.14);
     this.stats.blocksMined += 1;
 
+    if (this.isMultiplayer) {
+      this.callbacks.onNetBlockEdit?.(x, y, z, BlockType.AIR);
+      this.callbacks.onNetPlayerSwing?.();
+    }
+
     this.damageHeldToolInSurvival();
 
-    if (this.mode === 'survival' && dropItemId !== null) {
+    if (isCropBlock(blockId)) {
+      const cropState = this.crops.get(key);
+      const stage = cropState?.stage ?? 2;
+      this.crops.delete(key);
+      if (this.mode === 'survival') {
+        const drops = computeCropHarvestDrops(blockId, stage);
+        for (const d of drops) {
+          this.spawnDropItem(x + 0.5, y + 0.35, z + 0.5, d.id, d.count);
+        }
+      }
+    } else if (this.mode === 'survival' && dropItemId !== null) {
       this.spawnDropItem(x + 0.5, y + 0.45, z + 0.5, dropItemId, 1);
     }
 
@@ -2037,7 +2418,7 @@ export class GoblockEngine {
   }
 
   private updateRaycast() {
-    if (this.screen !== 'playing' || this.inventoryOpen) {
+    if (this.screen !== 'playing' || this.inventoryOpen || this.activeVillagerId !== null) {
       this.highlightBox.visible = false;
       this.crackOverlay.visible = false;
       this.targetBlock = null;
@@ -2832,7 +3213,17 @@ export class GoblockEngine {
       d.mesh.rotation.y += dt * 2.2;
 
       const dist = Math.hypot(d.x - this.playerBody.x, d.z - this.playerBody.z);
-      // Auto-collect nearby or after 1.1s so player always receives mined blocks reliably
+      if (this.isMultiplayer && d.dropId) {
+        // Server-authoritative atomic pickup prevents item duplication across players
+        if (dist < 2.2 && d.age > 0.25 && (!d.pickupPending || d.age >= (d.pickupRetryAt ?? 0))) {
+          d.pickupPending = true;
+          d.pickupRetryAt = d.age + 1.2;
+          this.callbacks.onNetDropPickup?.(d.dropId);
+        }
+        continue;
+      }
+
+      // Singleplayer auto-collect nearby or after 1.4s so player always receives mined blocks reliably
       if ((dist < 2.2 && d.age > 0.2) || d.age > 1.4) {
         const res = addItemToInventory(this.inventory, d.blockId, d.count, d.durability);
         this.inventory = res.slots;
@@ -2919,7 +3310,8 @@ export class GoblockEngine {
     // Gather movement input (PC keyboard + Mobile virtual joystick)
     let moveForward = 0;
     let moveStrafe = 0;
-    if (!this.inventoryOpen) {
+    const modalOpen = this.inventoryOpen || this.activeVillagerId !== null;
+    if (!modalOpen) {
       if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveForward += 1;
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) moveForward -= 1;
       if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveStrafe += 1;
@@ -2993,6 +3385,7 @@ export class GoblockEngine {
       (x, y, z) => this.world.getBlock(x, y, z),
       this.isFlying,
       flyVert,
+      (x, y, z) => this.openDoors.has(editKey(x, y, z)),
     );
     const stepDist = Math.hypot(this.playerBody.x - oldX, this.playerBody.z - oldZ);
     this.stats.distanceTraveled += stepDist;
@@ -3113,9 +3506,9 @@ export class GoblockEngine {
     // Raycast target voxel & handle continuous mining (PC LMB or Mobile hold-to-break)
     this.updateRaycast();
     const isTouchHolding =
-      !this.inventoryOpen && this.touchPointer.active && this.touchPointer.mode === 'hold_break';
+      !modalOpen && this.touchPointer.active && this.touchPointer.mode === 'hold_break';
     const activeBreakTarget = isTouchHolding ? this.touchHoldHit : this.targetBlock;
-    const breakingHeld = !this.inventoryOpen && (this.mouseLeft || this.touchBreak || isTouchHolding);
+    const breakingHeld = !modalOpen && (this.mouseLeft || this.touchBreak || isTouchHolding);
 
     if (breakingHeld && activeBreakTarget) {
       const def = getBlockDef(activeBreakTarget.blockId);
@@ -3250,19 +3643,66 @@ export class GoblockEngine {
       this.spawnNightEnemies();
     }
     this.stepFurnaces(dt);
+    this.stepCrops(dt);
+    this.stepVillagers(dt);
+    this.stepIronGolems(dt);
     this.stepEnemies(dt);
     this.stepDrops(dt);
     this.stepParticles(dt);
+    this.stepRemotePlayers(dt);
 
-    // Stream chunks around player (1 chunk per tick for smooth mobile FPS)
+    // Lazily generate distant procedural villages as player explores (singleplayer only to avoid divergence)
+    if (!this.isMultiplayer) {
+      this.regionCheckAcc += dt;
+      if (this.regionCheckAcc >= 4.0) {
+        this.regionCheckAcc = 0;
+        this.maybeDiscoverNearbyVillages();
+      }
+    }
+
+    // Stream chunks around player (1-2 chunks per tick for smooth mobile FPS)
     this.updateChunksAround(this.playerBody.x, this.playerBody.z, this.isSoftwareGl ? 1 : 2);
     this.updateDayNightLighting();
 
-    // Periodic auto-save every 25s
-    this.autoSaveTimer += dt;
-    if (this.autoSaveTimer >= 25) {
-      this.autoSaveTimer = 0;
-      this.saveNow().catch(() => {});
+    // Multiplayer throttled position/time sync (~15Hz movement delta)
+    if (this.isMultiplayer) {
+      this.netMoveAcc += dt;
+      if (this.netMoveAcc >= 0.066) {
+        this.netMoveAcc = 0;
+        const heldSlot = this.inventory[this.selectedSlot];
+        const heldId = heldSlot ? heldSlot.blockId : 0;
+        const sig = `${this.playerBody.x.toFixed(2)},${this.playerBody.y.toFixed(2)},${this.playerBody.z.toFixed(2)},${this.yaw.toFixed(2)},${this.pitch.toFixed(2)},${isMoving ? 1 : 0},${!this.playerBody.onGround ? 1 : 0},${isSprinting ? 1 : 0},${heldId}`;
+        if (sig !== this.lastSentMoveSig) {
+          this.lastSentMoveSig = sig;
+          this.callbacks.onNetPlayerMove?.({
+            x: Number(this.playerBody.x.toFixed(3)),
+            y: Number(this.playerBody.y.toFixed(3)),
+            z: Number(this.playerBody.z.toFixed(3)),
+            yaw: Number(this.yaw.toFixed(3)),
+            pitch: Number(this.pitch.toFixed(3)),
+            walking: isMoving,
+            jumping: !this.playerBody.onGround && !this.isFlying,
+            sprinting: isSprinting,
+            heldItemId: heldId,
+          });
+        }
+      }
+      if (this.isMpHost) {
+        this.netTimeAcc += dt;
+        if (this.netTimeAcc >= 4.0) {
+          this.netTimeAcc = 0;
+          this.callbacks.onNetWorldTime?.(this.survival.timeOfDay, this.survival.dayCount, this.weather);
+        }
+      }
+    }
+
+    // Periodic auto-save every 25s (singleplayer only)
+    if (!this.isMultiplayer) {
+      this.autoSaveTimer += dt;
+      if (this.autoSaveTimer >= 25) {
+        this.autoSaveTimer = 0;
+        this.saveNow().catch(() => {});
+      }
     }
 
     // Throttled HUD updates (<= 10Hz)
@@ -3297,6 +3737,24 @@ export class GoblockEngine {
         if (cs) chestSlots = cs.map((s) => (s ? { ...s } : null));
       }
     }
+
+    const activeVillagerObj =
+      this.activeVillagerId !== null
+        ? this.villagers.find((v) => v.id === this.activeVillagerId) ?? null
+        : null;
+    const dailyPhase = getDailyPhase(this.survival.timeOfDay);
+    const activeVillager: ActiveVillagerHud | null = activeVillagerObj
+      ? {
+          id: activeVillagerObj.id,
+          name: activeVillagerObj.name,
+          profession: activeVillagerObj.profession,
+          professionLabel: VILLAGER_PROFESSIONS[activeVillagerObj.profession].label,
+          state: activeVillagerObj.state,
+          dailyPhase,
+          isBaby: activeVillagerObj.isBaby,
+          trades: activeVillagerObj.trades.map((t) => ({ ...t })),
+        }
+      : null;
 
     const snap: HudSnapshot = {
       health: Math.round(this.survival.health),
@@ -3333,6 +3791,10 @@ export class GoblockEngine {
       activeStation: this.activeStation ? { ...this.activeStation } : null,
       furnaceState,
       chestSlots,
+      activeVillager,
+      villageCount: this.villages.length,
+      villagerCount: this.villagers.length,
+      dailyPhase,
     };
     this.callbacks.onHudUpdate(snap);
   }
@@ -3392,6 +3854,10 @@ export class GoblockEngine {
     }
 
     if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (this.activeVillagerId !== null) {
+        this.closeTrading();
+        return;
+      }
       if (this.inventoryOpen) {
         this.setInventoryOpen(false);
         return;
@@ -3404,12 +3870,12 @@ export class GoblockEngine {
       return;
     }
 
-    if (e.code === 'KeyE' && this.screen === 'playing') {
+    if (e.code === 'KeyE' && this.screen === 'playing' && this.activeVillagerId === null) {
       this.callbacks.onInventoryToggle();
       return;
     }
 
-    if (this.screen !== 'playing' || this.inventoryOpen) return;
+    if (this.screen !== 'playing' || this.inventoryOpen || this.activeVillagerId !== null) return;
 
     this.keys.add(e.code);
 
@@ -3450,7 +3916,7 @@ export class GoblockEngine {
   };
 
   private onMouseDown = (e: MouseEvent) => {
-    if (this.isTouch || this.screen !== 'playing' || this.inventoryOpen) return;
+    if (this.isTouch || this.screen !== 'playing' || this.inventoryOpen || this.activeVillagerId !== null) return;
     if (e.target !== this.renderer.domElement) return;
     this.sound.unlock();
 
@@ -3473,7 +3939,7 @@ export class GoblockEngine {
   };
 
   private onMouseMove = (e: MouseEvent) => {
-    if (this.isTouch || this.screen !== 'playing' || this.inventoryOpen) return;
+    if (this.isTouch || this.screen !== 'playing' || this.inventoryOpen || this.activeVillagerId !== null) return;
     if (!this.pointerLocked) return;
     const sens = 0.0022 * this.settings.lookSensitivity;
     this.yaw -= e.movementX * sens;
@@ -3570,6 +4036,8 @@ export class GoblockEngine {
 
     this.clearAllChunks();
     this.clearEnemiesAndDrops();
+    this.clearRemotePlayers();
+    this.clearVillagesAndCrops();
     this.atlas.dispose();
     for (const tex of this.crackTextures) tex.dispose();
     this.skyDome.geometry.dispose();
@@ -3586,6 +4054,963 @@ export class GoblockEngine {
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
+    }
+  }
+
+  // ===== Village, Villager AI, Iron Golem & Farming Implementation =====
+
+  private clearVillagesAndCrops() {
+    for (const v of this.villagers) this.scene.remove(v.rig.group);
+    this.villagers = [];
+    for (const g of this.golems) this.scene.remove(g.rig.group);
+    this.golems = [];
+    this.villages = [];
+    this.crops.clear();
+    this.checkedVillageRegions.clear();
+    this.activeVillagerId = null;
+  }
+
+  private generateAndPopulateStarterVillage() {
+    const res = generateStarterVillage(this.world);
+    this.registerGeneratedVillage(res);
+  }
+
+  private registerGeneratedVillage(res: ReturnType<typeof generateStarterVillage>) {
+    this.villages.push(res.info);
+    for (const [k, cs] of res.initialCrops) {
+      this.crops.set(k, cs);
+    }
+    for (const [k, slots] of res.chestLoot) {
+      if (!this.chests.has(k)) this.chests.set(k, slots);
+    }
+
+    const v = res.info;
+    // Rebuild chunks overlapping the village if already loaded
+    const minCx = worldToChunk(v.centerX - v.radius - 2);
+    const maxCx = worldToChunk(v.centerX + v.radius + 2);
+    const minCz = worldToChunk(v.centerZ - v.radius - 2);
+    const maxCz = worldToChunk(v.centerZ + v.radius + 2);
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        if (this.chunkMeshes.has(chunkKey(cx, cz))) {
+          this.rebuildChunk(cx, cz);
+        }
+      }
+    }
+
+    // Spawn villagers (all 9 professions on starter village!)
+    const profList: VillagerProfession[] =
+      v.id === 'village_starter'
+        ? ALL_PROFESSIONS
+        : ALL_PROFESSIONS.slice(0, 5);
+    const homes = v.buildings.filter((b) => b.bedPos);
+    for (let i = 0; i < profList.length; i++) {
+      if (this.villagers.length >= MAX_VILLAGERS) break;
+      const prof = profList[i];
+      const homeBuilding = homes[i % Math.max(1, homes.length)];
+      const homePos = homeBuilding?.bedPos ?? {
+        x: v.centerX + 2,
+        y: v.centerY + 1,
+        z: v.centerZ + 2,
+      };
+      const workPos =
+        prof === 'farmer' && v.farmPlots.length > 0
+          ? { ...v.farmPlots[0] }
+          : (v.buildings.find((b) => b.workstationPos)?.workstationPos ?? {
+              x: v.bellPos.x,
+              y: v.centerY + 1,
+              z: v.bellPos.z,
+            });
+      const angle = (i / profList.length) * Math.PI * 2;
+      const sx = v.centerX + Math.cos(angle) * 5.2;
+      const sz = v.centerZ + Math.sin(angle) * 5.2;
+      const sy = v.centerY + 1.05;
+      this.spawnVillager(v.id, prof, sx, sy, sz, homePos, workPos, false);
+    }
+
+    // Spawn protective Iron Golems near village bell/center
+    const golemTarget = v.id === 'village_starter' ? 2 : 1;
+    for (let gi = 0; gi < golemTarget; gi++) {
+      if (this.golems.length >= MAX_GOLEMS) break;
+      this.spawnIronGolemAt(
+        v.id,
+        v.centerX + (gi === 0 ? 3.5 : -4.5),
+        v.centerY + 1.05,
+        v.centerZ + (gi === 0 ? 3.5 : -2.5),
+      );
+    }
+  }
+
+  private spawnVillager(
+    villageId: string,
+    profession: VillagerProfession,
+    x: number,
+    y: number,
+    z: number,
+    homePos: { x: number; y: number; z: number },
+    workPos: { x: number; y: number; z: number },
+    isBaby: boolean,
+  ): ActiveVillager {
+    const meta = VILLAGER_PROFESSIONS[profession];
+    const id = this.nextVillagerId++;
+    const name = meta.names[id % meta.names.length];
+    const rig = createVillagerRig(profession, isBaby);
+    rig.group.position.set(x, y, z);
+    this.scene.add(rig.group);
+    const v: ActiveVillager = {
+      id,
+      name,
+      villageId,
+      profession,
+      rig,
+      body: {
+        x,
+        y,
+        z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        width: isBaby ? 0.42 : 0.56,
+        height: isBaby ? 1.05 : 1.9,
+        onGround: true,
+        inWater: false,
+      },
+      yaw: Math.random() * Math.PI * 2,
+      hp: 20,
+      maxHp: 20,
+      state: 'idle',
+      stateTimer: 1 + Math.random() * 2,
+      isBaby,
+      babyAge: 0,
+      homePos,
+      workPos,
+      foodCount: 3,
+      breedCooldown: 12,
+      walkPhase: 0,
+      flashTimer: 0,
+      farmCooldown: 2,
+      aiThrottleAcc: 0,
+      lastMoveX: 0,
+      lastMoveZ: 0,
+      trades: generateTradesForProfession(profession),
+    };
+    this.villagers.push(v);
+    return v;
+  }
+
+  private spawnVillagerFromSave(vd: VillagerSaveData) {
+    if (this.villagers.length >= MAX_VILLAGERS) return;
+    if (vd.id >= this.nextVillagerId) this.nextVillagerId = vd.id + 1;
+    const rig = createVillagerRig(vd.profession, vd.isBaby);
+    rig.group.position.set(vd.x, vd.y, vd.z);
+    this.scene.add(rig.group);
+    this.villagers.push({
+      id: vd.id,
+      name: vd.name,
+      villageId: vd.villageId,
+      profession: vd.profession,
+      rig,
+      body: {
+        x: vd.x,
+        y: vd.y,
+        z: vd.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        width: vd.isBaby ? 0.42 : 0.56,
+        height: vd.isBaby ? 1.05 : 1.9,
+        onGround: true,
+        inWater: false,
+      },
+      yaw: 0,
+      hp: vd.hp,
+      maxHp: vd.maxHp,
+      state: 'idle',
+      stateTimer: 1.5,
+      isBaby: vd.isBaby,
+      babyAge: vd.babyAge,
+      homePos: { ...vd.homePos },
+      workPos: { ...vd.workPos },
+      foodCount: vd.foodCount,
+      breedCooldown: 25,
+      walkPhase: 0,
+      flashTimer: 0,
+      farmCooldown: 2,
+      aiThrottleAcc: 0,
+      lastMoveX: 0,
+      lastMoveZ: 0,
+      trades: vd.trades.map((t) => ({ ...t })),
+    });
+  }
+
+  private spawnIronGolemAt(
+    villageId: string,
+    x: number,
+    y: number,
+    z: number,
+    customId?: number,
+    customHp = 100,
+  ) {
+    if (this.golems.length >= MAX_GOLEMS) return;
+    const id = customId ?? this.nextGolemId++;
+    if (id >= this.nextGolemId) this.nextGolemId = id + 1;
+    const rig = createIronGolemRig();
+    rig.group.position.set(x, y, z);
+    this.scene.add(rig.group);
+    this.golems.push({
+      id,
+      villageId,
+      rig,
+      body: {
+        x,
+        y,
+        z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        width: 1.0,
+        height: 2.55,
+        onGround: true,
+        inWater: false,
+      },
+      yaw: 0,
+      hp: customHp,
+      maxHp: 100,
+      attackCooldown: 0,
+      swingTimer: 0,
+      walkPhase: 0,
+      patrolTimer: 0,
+      patrolX: x,
+      patrolZ: z,
+      flashTimer: 0,
+    });
+  }
+
+  private maybeDiscoverNearbyVillages() {
+    if (this.villages.length >= 6) return;
+    const rx = Math.round(this.playerBody.x / 96);
+    const rz = Math.round(this.playerBody.z / 96);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const key = `${rx + dx},${rz + dz}`;
+        if (this.checkedVillageRegions.has(key)) continue;
+        this.checkedVillageRegions.add(key);
+        const cand = findVillageCandidateInRegion(this.world, rx + dx, rz + dz);
+        if (!cand) continue;
+        if (Math.hypot(cand.x - this.playerBody.x, cand.z - this.playerBody.z) > 90) continue;
+        const tooClose = this.villages.some((v) => Math.hypot(v.centerX - cand.x, v.centerZ - cand.z) < 60);
+        if (tooClose) continue;
+        const id = `village_${rx + dx}_${rz + dz}`;
+        const res = generateVillageAt(this.world, id, cand.x, cand.z, cand.biome);
+        this.registerGeneratedVillage(res);
+        return; // Generate at most 1 village per check for smooth FPS
+      }
+    }
+  }
+
+  private findLookedAtVillager(maxDist = 4.6): ActiveVillager | null {
+    const eyeY = this.playerBody.y + EYE_HEIGHT;
+    this.getLookDirection(_vecForward);
+    let best: ActiveVillager | null = null;
+    let bestDist = maxDist;
+    for (const v of this.villagers) {
+      const cy = v.body.y + (v.isBaby ? 0.65 : 1.15);
+      _vecA.set(v.body.x - this.playerBody.x, cy - eyeY, v.body.z - this.playerBody.z);
+      const dist = _vecA.length();
+      if (dist > bestDist || dist < 0.01) continue;
+      _vecA.divideScalar(dist);
+      if (_vecA.dot(_vecForward) > 0.78) {
+        best = v;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  private tryInteractWithVillager(): boolean {
+    const v = this.findLookedAtVillager(4.6);
+    if (!v || v.isBaby) return false;
+    this.activeVillagerId = v.id;
+    this.exitPointerLock();
+    this.clearInputs();
+    this.sound.playClick();
+    this.emitHud();
+    return true;
+  }
+
+  private stepCrops(dt: number) {
+    this.cropTickAcc += dt;
+    if (this.cropTickAcc < 2.2) return;
+    const elapsed = this.cropTickAcc;
+    this.cropTickAcc = 0;
+
+    const isDay = !isNightTime(this.survival.timeOfDay);
+    const dirtyChunks = new Set<string>();
+    for (const [k, state] of this.crops.entries()) {
+      const parts = k.split(',');
+      const x = Number(parts[0]);
+      const y = Number(parts[1]);
+      const z = Number(parts[2]);
+      if (Math.hypot(x - this.playerBody.x, z - this.playerBody.z) > 68) continue;
+      const b = this.world.getBlock(x, y, z);
+      if (!isCropBlock(b)) {
+        this.crops.delete(k);
+        continue;
+      }
+      const irrigated = isFarmlandIrrigated(x, y - 1, z, (wx, wy, wz) => this.world.getBlock(wx, wy, wz));
+      const { next, changed } = stepCropGrowth(state, elapsed, irrigated, isDay);
+      this.crops.set(k, next);
+      if (changed) {
+        dirtyChunks.add(chunkKey(worldToChunk(x), worldToChunk(z)));
+      }
+    }
+    for (const dk of dirtyChunks) {
+      if (this.chunkMeshes.has(dk)) {
+        const [cxStr, czStr] = dk.split(',');
+        this.rebuildChunk(Number(cxStr), Number(czStr));
+      }
+    }
+  }
+
+  private stepVillagers(dt: number) {
+    const phase = getDailyPhase(this.survival.timeOfDay);
+    if (phase === 'morning' && this.lastDailyPhase !== 'morning') {
+      for (const v of this.villagers) {
+        v.trades = restockTrades(v.trades);
+      }
+    }
+    this.lastDailyPhase = phase;
+
+    for (let i = 0; i < this.villagers.length; i++) {
+      const v = this.villagers[i];
+      const distPlayer = Math.hypot(v.body.x - this.playerBody.x, v.body.z - this.playerBody.z);
+      if (distPlayer > 76) continue;
+
+      if (v.breedCooldown > 0) v.breedCooldown -= dt;
+      if (v.farmCooldown > 0) v.farmCooldown -= dt;
+      if (v.isBaby) {
+        v.babyAge += dt;
+        if (v.babyAge >= 180) {
+          v.isBaby = false;
+          v.rig.group.scale.setScalar(1);
+          v.body.width = 0.56;
+          v.body.height = 1.9;
+        }
+      }
+
+      if (v.flashTimer > 0) {
+        v.flashTimer -= dt;
+        for (const m of v.rig.flashMaterials) {
+          m.emissive.setHex(v.flashTimer > 0 ? 0xd93a3a : 0x000000);
+          m.emissiveIntensity = v.flashTimer > 0 ? 0.55 : 0;
+        }
+      }
+
+      // Distance throttling for far villagers (better mobile performance)
+      const isFar = distPlayer > 26;
+      if (isFar) {
+        v.aiThrottleAcc += dt;
+        if (v.aiThrottleAcc < 0.25) continue;
+        v.aiThrottleAcc = 0;
+      }
+
+      const village = this.villages.find((vl) => vl.id === v.villageId);
+      const bellPos = village?.bellPos ?? v.homePos;
+
+      // Locate nearest hostile mob threatening the villager
+      let nearestHostile: { x: number; z: number; dist: number } | null = null;
+      for (const e of this.enemies) {
+        if (e.koTimer > 0 || isAnimalKind(e.kind)) continue;
+        const d = Math.hypot(e.body.x - v.body.x, e.body.z - v.body.z);
+        if (!nearestHostile || d < nearestHostile.dist) {
+          nearestHostile = { x: e.body.x, z: e.body.z, dist: d };
+        }
+      }
+
+      // Farmer AI harvests mature crops & replants seeds on empty farmland
+      let moveX = 0;
+      let moveZ = 0;
+      let handledByFarmer = false;
+      if (
+        v.profession === 'farmer' &&
+        !v.isBaby &&
+        (phase === 'morning' || phase === 'day') &&
+        !nearestHostile &&
+        v.id !== this.activeVillagerId &&
+        village
+      ) {
+        const action = chooseFarmerAction(
+          { x: v.body.x, z: v.body.z },
+          village.farmPlots,
+          (x, y, z) => this.world.getBlock(x, y, z),
+          (x, y, z) => isMatureCrop(this.crops.get(editKey(x, y, z))?.stage ?? 0),
+        );
+        if (action) {
+          handledByFarmer = true;
+          v.state = 'working';
+          const dx = action.x + 0.5 - v.body.x;
+          const dz = action.z + 0.5 - v.body.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 1.35 && v.farmCooldown <= 0) {
+            v.farmCooldown = 2.6;
+            const ck = editKey(action.x, action.y, action.z);
+            if (action.kind === 'harvest') {
+              const cropType = this.world.getBlock(action.x, action.y, action.z);
+              this.crops.set(ck, createCropState(cropType, 0, true));
+              v.foodCount = Math.min(8, v.foodCount + 1);
+              this.spawnParticles(action.x + 0.5, action.y + 0.5, action.z + 0.5, '#d4ab2e', 5);
+              const dirtyKey = chunkKey(worldToChunk(action.x), worldToChunk(action.z));
+              if (this.chunkMeshes.has(dirtyKey)) {
+                this.rebuildChunk(worldToChunk(action.x), worldToChunk(action.z));
+              }
+            } else {
+              this.crops.set(ck, createCropState(BlockType.WHEAT_CROP, 0, true));
+              const dirty = this.world.setBlock(action.x, action.y, action.z, BlockType.WHEAT_CROP);
+              for (const dk of dirty) {
+                const [cxStr, czStr] = dk.split(',');
+                this.rebuildChunk(Number(cxStr), Number(czStr));
+              }
+            }
+          } else if (dist > 0.6) {
+            moveX = (dx / dist) * 1.65;
+            moveZ = (dz / dist) * 1.65;
+          }
+        }
+      }
+
+      if (!handledByFarmer) {
+        const decision = decideVillagerAi({
+          pos: { x: v.body.x, y: v.body.y, z: v.body.z },
+          homePos: v.homePos,
+          workPos: v.workPos,
+          bellPos,
+          dailyPhase: phase,
+          isBaby: v.isBaby,
+          nearestHostile,
+          isTrading: v.id === this.activeVillagerId,
+        });
+        v.state = decision.state;
+        const dx = decision.targetX - v.body.x;
+        const dz = decision.targetZ - v.body.z;
+        const dist = Math.hypot(dx, dz);
+        if (decision.speed > 0 && dist > 1.2) {
+          moveX = (dx / dist) * decision.speed;
+          moveZ = (dz / dist) * decision.speed;
+        }
+      }
+
+      // Simple obstacle steering around solid walls
+      const moveSpeed = Math.hypot(moveX, moveZ);
+      if (moveSpeed > 0.2) {
+        const steer = chooseObstacleSteer(
+          v.body.x,
+          v.body.y,
+          v.body.z,
+          moveX,
+          moveZ,
+          (x, y, z) => this.world.getBlock(x, y, z),
+        );
+        moveX = steer.x * moveSpeed;
+        moveZ = steer.z * moveSpeed;
+      }
+
+      v.body.vx = THREE.MathUtils.damp(v.body.vx, moveX, 6, dt);
+      v.body.vz = THREE.MathUtils.damp(v.body.vz, moveZ, 6, dt);
+      const px = v.body.x;
+      const pz = v.body.z;
+      stepBodyPhysics(v.body, dt, (x, y, z) => this.world.getBlock(x, y, z), false, 0);
+      const moved = Math.hypot(v.body.x - px, v.body.z - pz);
+
+      if (Math.hypot(moveX, moveZ) > 0.3 && moved < 0.015 && v.body.onGround) {
+        v.body.vy = 7.2;
+      }
+
+      if (v.id === this.activeVillagerId) {
+        v.yaw = Math.atan2(this.playerBody.x - v.body.x, this.playerBody.z - v.body.z);
+      } else if (Math.hypot(moveX, moveZ) > 0.15) {
+        v.yaw = Math.atan2(moveX, moveZ);
+      }
+
+      v.rig.group.position.set(v.body.x, v.body.y, v.body.z);
+      v.rig.group.rotation.y = v.yaw;
+      if (moved > 0.002) v.walkPhase += moved * 5.0;
+      const swing = moved > 0.002 ? Math.sin(v.walkPhase) * 0.45 : 0;
+      v.rig.leftLeg.rotation.x = THREE.MathUtils.damp(v.rig.leftLeg.rotation.x, swing, 12, dt);
+      v.rig.rightLeg.rotation.x = THREE.MathUtils.damp(v.rig.rightLeg.rotation.x, -swing, 12, dt);
+      v.rig.head.rotation.x = v.state === 'sleeping' ? 0.45 : Math.sin(v.walkPhase * 0.5) * 0.05;
+
+      // Occasional food-based villager breeding
+      if (!v.isBaby && v.breedCooldown <= 0 && v.foodCount >= 3 && this.villagers.length < MAX_VILLAGERS) {
+        for (let j = i + 1; j < this.villagers.length; j++) {
+          const other = this.villagers[j];
+          if (
+            other.breedCooldown <= 0 &&
+            canVillagersBreed(
+              { isBaby: v.isBaby, foodCount: v.foodCount, state: v.state, x: v.body.x, z: v.body.z },
+              {
+                isBaby: other.isBaby,
+                foodCount: other.foodCount,
+                state: other.state,
+                x: other.body.x,
+                z: other.body.z,
+              },
+              this.villagers.length,
+            )
+          ) {
+            v.foodCount -= 3;
+            other.foodCount -= 3;
+            v.breedCooldown = 90;
+            other.breedCooldown = 90;
+            const prof = ALL_PROFESSIONS[Math.floor(Math.random() * ALL_PROFESSIONS.length)];
+            this.spawnVillager(
+              v.villageId,
+              prof,
+              (v.body.x + other.body.x) * 0.5,
+              v.body.y + 0.1,
+              (v.body.z + other.body.z) * 0.5,
+              v.homePos,
+              v.workPos,
+              true,
+            );
+            this.spawnParticles(v.body.x, v.body.y + 1.5, v.body.z, '#fb7185', 10);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  private stepIronGolems(dt: number) {
+    for (const g of this.golems) {
+      if (g.attackCooldown > 0) g.attackCooldown -= dt;
+      if (g.swingTimer > 0) g.swingTimer -= dt;
+      const village = this.villages.find((v) => v.id === g.villageId);
+      const center = village ? { x: village.centerX, z: village.centerZ } : { x: g.patrolX, z: g.patrolZ };
+
+      let nearestHostile: { id: number; x: number; z: number; dist: number; ref: ActiveMob } | null = null;
+      for (const e of this.enemies) {
+        if (e.koTimer > 0 || isAnimalKind(e.kind)) continue;
+        const d = Math.hypot(e.body.x - g.body.x, e.body.z - g.body.z);
+        if (!nearestHostile || d < nearestHostile.dist) {
+          nearestHostile = { id: e.id, x: e.body.x, z: e.body.z, dist: d, ref: e };
+        }
+      }
+
+      const decision = decideIronGolemAi({
+        pos: { x: g.body.x, z: g.body.z },
+        homeCenter: center,
+        nearestHostile: nearestHostile
+          ? { id: nearestHostile.id, x: nearestHostile.x, z: nearestHostile.z, dist: nearestHostile.dist }
+          : null,
+      });
+
+      let moveX = 0;
+      let moveZ = 0;
+      if (decision.mode === 'attack' && nearestHostile && g.attackCooldown <= 0) {
+        g.attackCooldown = 1.1;
+        g.swingTimer = 0.35;
+        const mob = nearestHostile.ref;
+        mob.hp -= 14;
+        mob.flashTimer = 0.16;
+        const kx = mob.body.x - g.body.x;
+        const kz = mob.body.z - g.body.z;
+        const kl = Math.hypot(kx, kz) || 1;
+        mob.body.vx = (kx / kl) * 7.5;
+        mob.body.vz = (kz / kl) * 7.5;
+        mob.body.vy = 6.2;
+        this.spawnParticles(mob.body.x, mob.body.y + 1.0, mob.body.z, '#e2e8f0', 8);
+        if (mob.hp <= 0) {
+          this.handleEnemyDefeated(mob);
+        }
+      } else if (decision.mode === 'chase' && nearestHostile) {
+        const dx = decision.targetX - g.body.x;
+        const dz = decision.targetZ - g.body.z;
+        const dl = Math.hypot(dx, dz) || 1;
+        moveX = (dx / dl) * decision.speed;
+        moveZ = (dz / dl) * decision.speed;
+      } else {
+        g.patrolTimer -= dt;
+        if (g.patrolTimer <= 0) {
+          g.patrolTimer = 4 + Math.random() * 5;
+          const a = Math.random() * Math.PI * 2;
+          const r = 3 + Math.random() * 9;
+          g.patrolX = center.x + Math.cos(a) * r;
+          g.patrolZ = center.z + Math.sin(a) * r;
+        }
+        const dx = g.patrolX - g.body.x;
+        const dz = g.patrolZ - g.body.z;
+        const dl = Math.hypot(dx, dz);
+        if (dl > 1.2) {
+          moveX = (dx / dl) * decision.speed;
+          moveZ = (dz / dl) * decision.speed;
+        }
+      }
+
+      g.body.vx = THREE.MathUtils.damp(g.body.vx, moveX, 5, dt);
+      g.body.vz = THREE.MathUtils.damp(g.body.vz, moveZ, 5, dt);
+      const px = g.body.x;
+      const pz = g.body.z;
+      stepBodyPhysics(g.body, dt, (x, y, z) => this.world.getBlock(x, y, z), false, 0);
+      const moved = Math.hypot(g.body.x - px, g.body.z - pz);
+      if (Math.hypot(moveX, moveZ) > 0.3 && moved < 0.015 && g.body.onGround) {
+        g.body.vy = 7.4;
+      }
+      if (Math.hypot(moveX, moveZ) > 0.15) g.yaw = Math.atan2(moveX, moveZ);
+
+      g.rig.group.position.set(g.body.x, g.body.y, g.body.z);
+      g.rig.group.rotation.y = g.yaw;
+      if (moved > 0.002) g.walkPhase += moved * 3.6;
+      const legSwing = moved > 0.002 ? Math.sin(g.walkPhase) * 0.42 : 0;
+      g.rig.leftLeg.rotation.x = THREE.MathUtils.damp(g.rig.leftLeg.rotation.x, legSwing, 10, dt);
+      g.rig.rightLeg.rotation.x = THREE.MathUtils.damp(g.rig.rightLeg.rotation.x, -legSwing, 10, dt);
+      const attackSwing = g.swingTimer > 0 ? -1.8 * Math.sin((g.swingTimer / 0.35) * Math.PI) : 0;
+      g.rig.leftArm.rotation.x = attackSwing !== 0 ? attackSwing : -legSwing * 0.85;
+      g.rig.rightArm.rotation.x = attackSwing !== 0 ? attackSwing : legSwing * 0.85;
+    }
+  }
+
+  // ===== Real Online Multiplayer Engine Integration =====
+
+  public startMultiplayerSession(params: {
+    seed: number;
+    mode: GameMode;
+    isHost: boolean;
+    youId: string;
+    spawnIndex?: number;
+    timeOfDay: number;
+    dayCount: number;
+    weather: WeatherType;
+    players: RemotePlayerState[];
+    edits: [string, number][];
+    doors: [string, boolean][];
+    chests: [string, (InventorySlot | null)[]][];
+    drops: NetDropItem[];
+  }) {
+    this.sound.unlock();
+    this.sound.playClick();
+    this.isMultiplayer = true;
+    this.isMpHost = params.isHost;
+    this.mode = params.mode;
+    this.isFlying = false;
+    this.clearRemotePlayers();
+    this.clearEnemiesAndDrops();
+    this.clearAllChunks();
+    this.furnaces.clear();
+    this.chests.clear();
+    this.openDoors.clear();
+    this.activeStation = null;
+    this.clearVillagesAndCrops();
+
+    // Deterministic world from shared room seed + server edits snapshot
+    this.world = new WorldData(params.seed, params.edits);
+    for (const [k, open] of params.doors) {
+      if (open) this.openDoors.add(k);
+    }
+    for (const [k, slots] of params.chests) {
+      this.chests.set(k, slots.map((s) => (s ? { ...s } : null)));
+    }
+    this.inventory = createInitialInventory(params.mode);
+    this.selectedSlot = 0;
+    this.survival = {
+      health: MAX_HEALTH,
+      hunger: MAX_HUNGER,
+      timeOfDay: params.timeOfDay,
+      dayCount: params.dayCount,
+      hungerTickAcc: 0,
+      regenTickAcc: 0,
+    };
+    this.lastDailyPhase = getDailyPhase(this.survival.timeOfDay);
+    this.weather = params.weather;
+    this.sound.setRaining(this.weather === 'rain');
+    this.stats = {
+      blocksMined: 0,
+      blocksPlaced: 0,
+      enemiesDefeated: 0,
+      survivalSeconds: 0,
+      distanceTraveled: 0,
+    };
+    this.lastSentMoveSig = '';
+    this.netMoveAcc = 0;
+    this.netTimeAcc = 0;
+
+    const selfIdx =
+      typeof params.spawnIndex === 'number' && params.spawnIndex >= 0
+        ? params.spawnIndex
+        : Math.max(0, params.players.findIndex((p) => p.id === params.youId));
+    this.resetPlayerToSpawn(selfIdx);
+    const startCount = (this.settings.renderDistance * 2 + 1) ** 2;
+    this.updateChunksAround(this.playerBody.x, this.playerBody.z, startCount);
+
+    for (const p of params.players) {
+      if (p.id !== params.youId && p.connected) {
+        this.upsertRemotePlayer(p);
+      }
+    }
+    for (const d of params.drops) {
+      this.spawnRemoteDrop(d);
+    }
+
+    const heldSlot = this.inventory[this.selectedSlot];
+    this.callbacks.onNetPlayerMove?.({
+      x: Number(this.playerBody.x.toFixed(3)),
+      y: Number(this.playerBody.y.toFixed(3)),
+      z: Number(this.playerBody.z.toFixed(3)),
+      yaw: Number(this.yaw.toFixed(3)),
+      pitch: Number(this.pitch.toFixed(3)),
+      walking: false,
+      jumping: false,
+      sprinting: false,
+      heldItemId: heldSlot ? heldSlot.blockId : 0,
+    });
+
+    this.updateHeldBlockVisual();
+    this.setScreen('playing');
+    this.inventoryOpen = false;
+    this.activeVillagerId = null;
+    this.clearInputs();
+    this.emitHud();
+  }
+
+  public setMpHost(isHost: boolean) {
+    this.isMpHost = isHost;
+  }
+
+  public leaveMultiplayerSession() {
+    this.isMultiplayer = false;
+    this.isMpHost = false;
+    this.clearRemotePlayers();
+    this.returnToTitle();
+  }
+
+  private clearRemotePlayers() {
+    for (const rp of this.remotePlayers.values()) {
+      this.scene.remove(rp.rig.group);
+      rp.rig.dispose();
+    }
+    this.remotePlayers.clear();
+  }
+
+  public upsertRemotePlayer(p: RemotePlayerState) {
+    const existing = this.remotePlayers.get(p.id);
+    if (existing) {
+      existing.name = p.name;
+      existing.targetX = p.x;
+      existing.targetY = p.y;
+      existing.targetZ = p.z;
+      existing.targetYaw = p.yaw;
+      existing.targetPitch = p.pitch;
+      existing.walking = p.walking;
+      existing.jumping = p.jumping;
+      existing.sprinting = p.sprinting;
+      existing.heldItemId = p.heldItemId;
+      existing.rig.group.visible = p.connected;
+      return;
+    }
+    const rig = createRemotePlayerRig(p.name, p.skinColor);
+    rig.group.position.set(p.x, p.y, p.z);
+    rig.group.rotation.y = p.yaw + Math.PI;
+    rig.group.visible = p.connected;
+    this.scene.add(rig.group);
+    this.remotePlayers.set(p.id, {
+      id: p.id,
+      name: p.name,
+      skinColor: p.skinColor,
+      rig,
+      x: p.x,
+      y: p.y,
+      z: p.z,
+      yaw: p.yaw,
+      pitch: p.pitch,
+      targetX: p.x,
+      targetY: p.y,
+      targetZ: p.z,
+      targetYaw: p.yaw,
+      targetPitch: p.pitch,
+      walking: p.walking,
+      jumping: p.jumping,
+      sprinting: p.sprinting,
+      heldItemId: p.heldItemId,
+      swingTimer: 0,
+      walkPhase: 0,
+      lastSwingSeq: p.swingSeq,
+    });
+  }
+
+  public removeRemotePlayer(playerId: string) {
+    const rp = this.remotePlayers.get(playerId);
+    if (!rp) return;
+    this.scene.remove(rp.rig.group);
+    rp.rig.dispose();
+    this.remotePlayers.delete(playerId);
+  }
+
+  public updateRemotePlayerMove(state: {
+    playerId: string;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+    walking: boolean;
+    jumping: boolean;
+    sprinting: boolean;
+    heldItemId: number;
+  }) {
+    const rp = this.remotePlayers.get(state.playerId);
+    if (!rp) return;
+    rp.rig.group.visible = true;
+    rp.targetX = state.x;
+    rp.targetY = state.y;
+    rp.targetZ = state.z;
+    rp.targetYaw = state.yaw;
+    rp.targetPitch = state.pitch;
+    rp.walking = state.walking;
+    rp.jumping = state.jumping;
+    rp.sprinting = state.sprinting;
+    rp.heldItemId = state.heldItemId;
+    if (state.heldItemId > 0) {
+      const def = getItemDef(state.heldItemId);
+      rp.rig.heldMesh.visible = true;
+      (rp.rig.heldMesh.material as THREE.MeshStandardMaterial).color.set(def.mapColor);
+    } else {
+      rp.rig.heldMesh.visible = false;
+    }
+  }
+
+  public triggerRemotePlayerSwing(playerId: string, swingSeq: number) {
+    const rp = this.remotePlayers.get(playerId);
+    if (!rp || swingSeq === rp.lastSwingSeq) return;
+    rp.lastSwingSeq = swingSeq;
+    rp.swingTimer = 0.25;
+  }
+
+  public applyRemoteBlockChange(x: number, y: number, z: number, blockId: BlockType) {
+    const dirty = this.world.setBlock(x, y, z, blockId);
+    const key = editKey(x, y, z);
+    if (blockId === BlockType.AIR) {
+      this.openDoors.delete(key);
+      this.chests.delete(key);
+    }
+    for (const dk of dirty) {
+      if (this.chunkMeshes.has(dk)) {
+        const [cxStr, czStr] = dk.split(',');
+        this.rebuildChunk(Number(cxStr), Number(czStr));
+      }
+    }
+  }
+
+  public applyRemoteDoorChange(x: number, y: number, z: number, open: boolean) {
+    const key = editKey(x, y, z);
+    if (open) this.openDoors.add(key);
+    else this.openDoors.delete(key);
+    const ck = chunkKey(worldToChunk(x), worldToChunk(z));
+    if (this.chunkMeshes.has(ck)) {
+      this.rebuildChunk(worldToChunk(x), worldToChunk(z));
+    }
+  }
+
+  public applyRemoteChestChange(x: number, y: number, z: number, slots: (InventorySlot | null)[]) {
+    const key = editKey(x, y, z);
+    this.chests.set(key, slots.map((s) => (s ? { ...s } : null)));
+    if (
+      this.activeStation &&
+      this.activeStation.kind === 'chest' &&
+      this.activeStation.x === x &&
+      this.activeStation.y === y &&
+      this.activeStation.z === z
+    ) {
+      this.emitHud();
+    }
+  }
+
+  public applyRemoteWorldTime(timeOfDay: number, dayCount: number, weather: WeatherType) {
+    if (this.isMpHost) return;
+    this.survival.timeOfDay = timeOfDay;
+    this.survival.dayCount = dayCount;
+    if (this.weather !== weather) {
+      this.weather = weather;
+      this.sound.setRaining(weather === 'rain');
+    }
+  }
+
+  public spawnRemoteDrop(drop: NetDropItem) {
+    if (this.drops.some((d) => d.dropId === drop.dropId)) return;
+    this.spawnDropItem(drop.x, drop.y, drop.z, drop.itemId, drop.count, drop.durability, drop.dropId, drop.vy);
+  }
+
+  public removeRemoteDrop(dropId: string) {
+    const idx = this.drops.findIndex((d) => d.dropId === dropId);
+    if (idx < 0) return;
+    const d = this.drops[idx];
+    this.scene.remove(d.mesh);
+    (d.mesh.material as THREE.Material).dispose();
+    this.drops.splice(idx, 1);
+  }
+
+  public confirmLocalPickup(drop: NetDropItem) {
+    this.removeRemoteDrop(drop.dropId);
+    const res = addItemToInventory(this.inventory, drop.itemId, drop.count, drop.durability);
+    this.inventory = res.slots;
+    if (res.remaining > 0) {
+      this.spawnDropItem(
+        this.playerBody.x,
+        this.playerBody.y + 0.5,
+        this.playerBody.z,
+        drop.itemId,
+        res.remaining,
+        drop.durability,
+      );
+    }
+    this.sound.playPickup();
+    this.updateHeldBlockVisual();
+    this.emitHud();
+  }
+
+  public clearDropPickupPending(dropId: string) {
+    const d = this.drops.find((x) => x.dropId === dropId);
+    if (d) {
+      d.pickupPending = false;
+      d.pickupRetryAt = d.age + 1.0;
+    }
+  }
+
+  private stepRemotePlayers(dt: number) {
+    for (const rp of this.remotePlayers.values()) {
+      if (!rp.rig.group.visible) continue;
+      // Snap on huge teleport, otherwise smooth damping
+      const dist = Math.hypot(rp.targetX - rp.x, rp.targetY - rp.y, rp.targetZ - rp.z);
+      if (dist > 12) {
+        rp.x = rp.targetX;
+        rp.y = rp.targetY;
+        rp.z = rp.targetZ;
+      } else {
+        rp.x = THREE.MathUtils.damp(rp.x, rp.targetX, 11, dt);
+        rp.y = THREE.MathUtils.damp(rp.y, rp.targetY, 12, dt);
+        rp.z = THREE.MathUtils.damp(rp.z, rp.targetZ, 11, dt);
+      }
+      rp.yaw = lerpAngle(rp.yaw, rp.targetYaw, Math.min(1, dt * 12));
+      rp.pitch = THREE.MathUtils.damp(rp.pitch, rp.targetPitch, 12, dt);
+
+      rp.rig.group.position.set(rp.x, rp.y, rp.z);
+      rp.rig.group.rotation.y = rp.yaw + Math.PI;
+      rp.rig.head.rotation.x = -rp.pitch * 0.72;
+
+      if (rp.walking) {
+        rp.walkPhase += dt * (rp.sprinting ? 12 : 8);
+      } else {
+        rp.walkPhase = THREE.MathUtils.damp(rp.walkPhase, 0, 8, dt);
+      }
+      const limb = rp.walking ? Math.sin(rp.walkPhase) * (rp.sprinting ? 0.72 : 0.52) : 0;
+      rp.rig.leftLeg.rotation.x = rp.jumping ? 0.35 : limb;
+      rp.rig.rightLeg.rotation.x = rp.jumping ? -0.35 : -limb;
+      rp.rig.leftArm.rotation.x = -limb * 0.8;
+
+      if (rp.swingTimer > 0) {
+        rp.swingTimer = Math.max(0, rp.swingTimer - dt);
+        rp.rig.rightArm.rotation.x = -1.6 * Math.sin((rp.swingTimer / 0.25) * Math.PI);
+      } else {
+        rp.rig.rightArm.rotation.x = limb * 0.8;
+      }
     }
   }
 }

@@ -545,6 +545,202 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
     ctx.fillRect(tx * 16 + 12, ty * 16 + 7, 2, 2);
   }
 
+  // FARMLAND (dry tilled ridges)
+  {
+    const [tx, ty] = tileCoords(TEX.FARMLAND);
+    drawNoiseTile(ctx, tx, ty, ['#7d5634', '#6d4829', '#8c623d'], 301);
+    for (let y = 0; y < 16; y += 4) {
+      ctx.fillStyle = '#57361c';
+      ctx.fillRect(tx * 16, ty * 16 + y, 16, 1);
+    }
+  }
+
+  // FARMLAND MOIST (dark irrigated soil ridges)
+  {
+    const [tx, ty] = tileCoords(TEX.FARMLAND_MOIST);
+    drawNoiseTile(ctx, tx, ty, ['#4b2e16', '#3e2510', '#59371c'], 302);
+    for (let y = 0; y < 16; y += 4) {
+      ctx.fillStyle = '#2b1809';
+      ctx.fillRect(tx * 16, ty * 16 + y, 16, 1);
+    }
+  }
+
+  // WHEAT CROP (cutout golden-green stalks)
+  {
+    const [tx, ty] = tileCoords(TEX.WHEAT_CROP);
+    for (const x of [2, 5, 8, 11, 13]) {
+      ctx.fillStyle = '#6b942b';
+      ctx.fillRect(tx * 16 + x, ty * 16 + 6, 2, 10);
+      ctx.fillStyle = '#d9b532';
+      ctx.fillRect(tx * 16 + x, ty * 16 + 2, 2, 5);
+      ctx.fillStyle = '#f2d963';
+      ctx.fillRect(tx * 16 + x, ty * 16 + 1, 1, 2);
+    }
+  }
+
+  // CARROT CROP (cutout leafy tops + orange tips)
+  {
+    const [tx, ty] = tileCoords(TEX.CARROT_CROP);
+    for (const x of [2, 6, 10, 13]) {
+      ctx.fillStyle = '#4f9e2b';
+      ctx.fillRect(tx * 16 + x, ty * 16 + 8, 2, 6);
+      ctx.fillStyle = '#65bd3c';
+      ctx.fillRect(tx * 16 + x - 1, ty * 16 + 9, 4, 2);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(tx * 16 + x, ty * 16 + 13, 2, 3);
+    }
+  }
+
+  // POTATO CROP (cutout bushy stems + potato peeks)
+  {
+    const [tx, ty] = tileCoords(TEX.POTATO_CROP);
+    for (const x of [2, 6, 10, 13]) {
+      ctx.fillStyle = '#3f8726';
+      ctx.fillRect(tx * 16 + x, ty * 16 + 8, 2, 6);
+      ctx.fillStyle = '#5ca632';
+      ctx.fillRect(tx * 16 + x - 1, ty * 16 + 10, 4, 2);
+      ctx.fillStyle = '#c2a061';
+      ctx.fillRect(tx * 16 + x, ty * 16 + 14, 2, 2);
+    }
+  }
+
+  // BEETROOT CROP (cutout dark leaves + crimson roots)
+  {
+    const [tx, ty] = tileCoords(TEX.BEETROOT_CROP);
+    for (const x of [2, 6, 10, 13]) {
+      ctx.fillStyle = '#438227';
+      ctx.fillRect(tx * 16 + x, ty * 16 + 7, 2, 6);
+      ctx.fillStyle = '#9b2242';
+      ctx.fillRect(tx * 16 + x - 1, ty * 16 + 13, 3, 3);
+    }
+  }
+
+  // SUGAR CANE (tall bamboo-like green stalks)
+  {
+    const [tx, ty] = tileCoords(TEX.SUGAR_CANE);
+    for (const x of [2, 7, 12]) {
+      ctx.fillStyle = '#70b844';
+      ctx.fillRect(tx * 16 + x, ty * 16, 2, 16);
+      ctx.fillStyle = '#9ad468';
+      ctx.fillRect(tx * 16 + x, ty * 16 + 4, 2, 1);
+      ctx.fillRect(tx * 16 + x, ty * 16 + 10, 2, 1);
+      ctx.fillStyle = '#4c8a28';
+      ctx.fillRect(tx * 16 + x - 1, ty * 16 + 7, 4, 1);
+    }
+  }
+
+  // PUMPKIN TOP & SIDE
+  {
+    const [tx, ty] = tileCoords(TEX.PUMPKIN_TOP);
+    drawNoiseTile(ctx, tx, ty, ['#d97706', '#c26504', '#e88b1e'], 309);
+    ctx.fillStyle = '#5c4121';
+    ctx.fillRect(tx * 16 + 7, ty * 16 + 7, 2, 2);
+  }
+  {
+    const [tx, ty] = tileCoords(TEX.PUMPKIN_SIDE);
+    drawNoiseTile(ctx, tx, ty, ['#e07a0b', '#cc6b04', '#ed8e1c'], 310);
+    for (const x of [0, 4, 8, 12]) {
+      ctx.fillStyle = '#a85100';
+      ctx.fillRect(tx * 16 + x, ty * 16, 1, 16);
+    }
+  }
+
+  // MELON SIDE & TOP
+  {
+    const [tx, ty] = tileCoords(TEX.MELON_SIDE);
+    drawNoiseTile(ctx, tx, ty, ['#74a82a', '#659622', '#82b535'], 311);
+    for (const x of [1, 5, 9, 13]) {
+      ctx.fillStyle = '#3f6212';
+      ctx.fillRect(tx * 16 + x, ty * 16, 2, 16);
+    }
+  }
+  {
+    const [tx, ty] = tileCoords(TEX.MELON_TOP);
+    drawNoiseTile(ctx, tx, ty, ['#659622', '#74a82a', '#527d19'], 312);
+    ctx.fillStyle = '#3f6212';
+    ctx.fillRect(tx * 16 + 6, ty * 16 + 6, 4, 4);
+  }
+
+  // HAY BALE SIDE & TOP
+  {
+    const [tx, ty] = tileCoords(TEX.HAY_BALE_SIDE);
+    drawNoiseTile(ctx, tx, ty, ['#d6b032', '#c29c25', '#e3c146'], 313);
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(tx * 16, ty * 16 + 4, 16, 2);
+    ctx.fillRect(tx * 16, ty * 16 + 11, 16, 2);
+  }
+  {
+    const [tx, ty] = tileCoords(TEX.HAY_BALE_TOP);
+    drawNoiseTile(ctx, tx, ty, ['#d6b032', '#c29c25', '#e3c146'], 314);
+  }
+
+  // BOOKSHELF (wooden frame + colorful book spines)
+  {
+    const [tx, ty] = tileCoords(TEX.BOOKSHELF);
+    drawNoiseTile(ctx, tx, ty, ['#a3753f', '#8f6231'], 315);
+    ctx.fillStyle = '#291e14';
+    ctx.fillRect(tx * 16 + 1, ty * 16 + 2, 14, 5);
+    ctx.fillRect(tx * 16 + 1, ty * 16 + 9, 14, 5);
+    const colors = ['#dc2626', '#2563eb', '#16a34a', '#eab308', '#9333ea', '#e2e8f0'];
+    for (let i = 0; i < 6; i++) {
+      ctx.fillStyle = colors[i];
+      ctx.fillRect(tx * 16 + 2 + i * 2, ty * 16 + 2, 2, 5);
+      ctx.fillStyle = colors[(i + 3) % colors.length];
+      ctx.fillRect(tx * 16 + 2 + i * 2, ty * 16 + 9, 2, 5);
+    }
+  }
+
+  // SANDSTONE
+  {
+    const [tx, ty] = tileCoords(TEX.SANDSTONE);
+    drawNoiseTile(ctx, tx, ty, ['#dfd19e', '#d4c38a', '#e8dca9'], 316);
+    ctx.fillStyle = '#c4b178';
+    ctx.fillRect(tx * 16, ty * 16 + 3, 16, 1);
+    ctx.fillRect(tx * 16, ty * 16 + 10, 16, 1);
+  }
+
+  // TERRACOTTA (warm savanna clay)
+  {
+    const [tx, ty] = tileCoords(TEX.TERRACOTTA);
+    drawNoiseTile(ctx, tx, ty, ['#b56343', '#a65738', '#c26f4e', '#9c5134'], 317);
+  }
+
+  // PATH BLOCK (compacted golden dirt path)
+  {
+    const [tx, ty] = tileCoords(TEX.PATH_BLOCK);
+    drawNoiseTile(ctx, tx, ty, ['#b89659', '#ab894c', '#c4a366', '#9e7c42'], 318);
+  }
+
+  // BED BLOCK (classic red blanket + white pillow)
+  {
+    const [tx, ty] = tileCoords(TEX.BED_BLOCK);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(tx * 16, ty * 16, 16, 16);
+    ctx.fillStyle = '#b91c1c';
+    ctx.fillRect(tx * 16, ty * 16 + 11, 16, 5);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(tx * 16 + 1, ty * 16 + 1, 14, 5);
+  }
+
+  // BELL BLOCK (golden village bell)
+  {
+    const [tx, ty] = tileCoords(TEX.BELL_BLOCK);
+    ctx.fillStyle = '#5c3c1e';
+    ctx.fillRect(tx * 16, ty * 16, 16, 3);
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(tx * 16 + 3, ty * 16 + 3, 10, 9);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(tx * 16 + 2, ty * 16 + 11, 12, 3);
+    ctx.fillStyle = '#ca8a04';
+    ctx.fillRect(tx * 16 + 6, ty * 16 + 14, 4, 2);
+  }
+
+  // GLOWSTONE (bright warm lantern block)
+  {
+    const [tx, ty] = tileCoords(TEX.GLOWSTONE);
+    drawNoiseTile(ctx, tx, ty, ['#fde047', '#facc15', '#fef08a', '#ca8a04', '#a16207'], 321);
+  }
+
   const texture = new THREE.CanvasTexture(canvas);
   texture.magFilter = THREE.NearestFilter;
   texture.minFilter = THREE.NearestFilter;
@@ -605,7 +801,7 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
   };
 
   const drawToolIcon = (
-    kind: 'pickaxe' | 'axe' | 'shovel' | 'sword',
+    kind: 'pickaxe' | 'axe' | 'shovel' | 'sword' | 'hoe',
     head: string,
     shade: string,
   ) => {
@@ -630,6 +826,11 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
       p(9, 2, 4, 4, head);
       p(10, 1, 3, 2, shade);
       p(8, 3, 2, 3, shade);
+    } else if (kind === 'hoe') {
+      for (let i = 0; i < 9; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? wood : woodDark);
+      p(6, 2, 7, 2, head);
+      p(11, 4, 2, 2, shade);
+      p(6, 3, 2, 1, shade);
     } else {
       // sword
       p(3, 11, 2, 2, woodDark);
@@ -649,7 +850,13 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
     const def = ITEM_DEFS[id];
     pctx.clearRect(0, 0, 16, 16);
 
-    if (def.toolKind === 'pickaxe' || def.toolKind === 'axe' || def.toolKind === 'shovel' || def.toolKind === 'sword') {
+    if (
+      def.toolKind === 'pickaxe' ||
+      def.toolKind === 'axe' ||
+      def.toolKind === 'shovel' ||
+      def.toolKind === 'sword' ||
+      def.toolKind === 'hoe'
+    ) {
       const shade =
         def.toolTier === 'diamond'
           ? '#1e9aa8'
@@ -788,6 +995,80 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
       p(4, 4, 8, 8, '#881337');
       p(5, 5, 6, 6, '#dc2626');
       p(6, 6, 2, 2, '#fda4af');
+    } else if (id === ItemType.EMERALD) {
+      p(5, 2, 6, 12, '#059669');
+      p(4, 4, 8, 8, '#10b981');
+      p(6, 4, 3, 5, '#6ee7b7');
+      p(6, 4, 1, 2, '#ecfdf5');
+    } else if (id === ItemType.WHEAT_SEEDS || id === ItemType.BEETROOT_SEEDS || id === ItemType.MELON_SEEDS || id === ItemType.PUMPKIN_SEEDS) {
+      const c =
+        id === ItemType.WHEAT_SEEDS
+          ? '#84cc16'
+          : id === ItemType.BEETROOT_SEEDS
+            ? '#a38968'
+            : id === ItemType.MELON_SEEDS
+              ? '#3f3f46'
+              : '#fde68a';
+      p(4, 6, 3, 3, c);
+      p(9, 4, 3, 3, c);
+      p(6, 10, 3, 3, c);
+      p(10, 9, 2, 3, c);
+    } else if (id === ItemType.WHEAT) {
+      for (let i = 0; i < 9; i++) p(3 + i, 12 - i, 2, 2, '#d4ab2e');
+      p(8, 3, 3, 4, '#facc15');
+      p(5, 6, 3, 4, '#facc15');
+    } else if (id === ItemType.BREAD) {
+      p(3, 6, 10, 5, '#92400e');
+      p(4, 5, 8, 5, '#d97706');
+      p(5, 6, 6, 2, '#f59e0b');
+    } else if (id === ItemType.CARROT) {
+      p(9, 2, 4, 3, '#22c55e');
+      for (let i = 0; i < 7; i++) p(3 + i, 11 - i, 3, 3, i % 2 === 0 ? '#f97316' : '#ea580c');
+    } else if (id === ItemType.POTATO) {
+      p(4, 5, 8, 6, '#a16207');
+      p(5, 4, 6, 8, '#d4b477');
+      p(6, 6, 2, 1, '#926d35');
+    } else if (id === ItemType.BEETROOT) {
+      p(6, 2, 4, 3, '#22c55e');
+      p(4, 5, 8, 7, '#881337');
+      p(5, 6, 6, 5, '#be123c');
+    } else if (id === ItemType.MELON_SLICE) {
+      p(3, 9, 10, 3, '#16a34a');
+      p(4, 5, 8, 4, '#ef4444');
+      p(5, 6, 1, 1, '#18181b');
+      p(9, 7, 1, 1, '#18181b');
+    } else if (id === ItemType.PAPER) {
+      p(3, 3, 10, 10, '#f8fafc');
+      p(5, 5, 6, 1, '#cbd5e1');
+      p(5, 8, 6, 1, '#cbd5e1');
+    } else if (id === ItemType.BOOK || id === ItemType.ENCHANTED_BOOK) {
+      const cover = id === ItemType.ENCHANTED_BOOK ? '#9333ea' : '#7c4a2d';
+      p(3, 3, 10, 10, cover);
+      p(4, 4, 8, 8, id === ItemType.ENCHANTED_BOOK ? '#c084fc' : '#9a5d3a');
+      p(5, 11, 7, 2, '#f8fafc');
+      if (id === ItemType.ENCHANTED_BOOK) p(6, 6, 4, 2, '#fef08a');
+    } else if (id === ItemType.FISHING_ROD) {
+      for (let i = 0; i < 8; i++) p(3 + i, 12 - i, 2, 2, '#8d6535');
+      p(11, 4, 1, 8, '#e5e7eb');
+      p(10, 11, 3, 1, '#cbd5e1');
+    } else if (id === ItemType.IRON_HELMET || id === ItemType.DIAMOND_HELMET) {
+      const c = id === ItemType.DIAMOND_HELMET ? '#38bdf8' : '#cbd5e1';
+      p(3, 4, 10, 5, c);
+      p(3, 9, 3, 3, c);
+      p(10, 9, 3, 3, c);
+      p(5, 5, 3, 2, '#ffffff');
+    } else if (id === ItemType.IRON_CHESTPLATE || id === ItemType.DIAMOND_CHESTPLATE) {
+      const c = id === ItemType.DIAMOND_CHESTPLATE ? '#38bdf8' : '#cbd5e1';
+      p(2, 3, 4, 5, c);
+      p(10, 3, 4, 5, c);
+      p(4, 4, 8, 9, c);
+      p(6, 4, 4, 2, '#0f172a');
+    } else if (id === ItemType.REDSTONE || id === ItemType.LAPIS_LAZULI) {
+      const c1 = id === ItemType.REDSTONE ? '#ef4444' : '#3b82f6';
+      const c2 = id === ItemType.REDSTONE ? '#991b1b' : '#1d4ed8';
+      p(4, 5, 8, 7, c2);
+      p(5, 4, 6, 7, c1);
+      p(6, 5, 2, 2, '#fef9c3');
     }
 
     ictx.clearRect(0, 0, 32, 32);

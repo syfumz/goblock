@@ -1,4 +1,4 @@
-import { Settings, Play, RotateCcw, Compass, Shield, Hammer, Maximize2, Minimize2 } from 'lucide-react';
+import { Settings, Play, RotateCcw, Users, Shield, Hammer, Maximize2, Minimize2 } from 'lucide-react';
 import { GameMode, SaveSummary } from '../game/types';
 
 interface TitleScreenProps {
@@ -6,6 +6,7 @@ interface TitleScreenProps {
   onModeChange: (mode: GameMode) => void;
   onPlay: () => void;
   onContinue: () => void;
+  onOpenMultiplayer: () => void;
   onOpenSettings: () => void;
   saveSummary: SaveSummary | null;
   isTouch: boolean;
@@ -19,6 +20,7 @@ export function TitleScreen({
   onModeChange,
   onPlay,
   onContinue,
+  onOpenMultiplayer,
   onOpenSettings,
   saveSummary,
   isTouch,
@@ -171,11 +173,12 @@ export function TitleScreen({
 
           <button
             type="button"
-            onClick={onPlay}
-            className="voxel-btn flex items-center justify-center gap-2 w-full py-2.5 px-5 bg-slate-800/95 text-slate-100 font-semibold text-sm cursor-pointer"
+            data-mp-open="true"
+            onClick={onOpenMultiplayer}
+            className="voxel-btn flex items-center justify-center gap-2 w-full py-2.5 px-5 bg-sky-700 text-white font-display font-bold text-base tracking-wide cursor-pointer"
           >
-            <Compass className="w-4 h-4 text-emerald-400" />
-            <span>Singleplayer</span>
+            <Users className="w-4 h-4" />
+            <span>Multiplayer Online</span>
           </button>
         </div>
       </div>

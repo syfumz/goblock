@@ -31,6 +31,23 @@ export enum BlockType {
   FENCE = 29,
   TRAPDOOR = 30,
   FURNACE_LIT = 31,
+  FARMLAND = 32,
+  FARMLAND_MOIST = 33,
+  WHEAT_CROP = 34,
+  CARROT_CROP = 35,
+  POTATO_CROP = 36,
+  BEETROOT_CROP = 37,
+  SUGAR_CANE = 38,
+  PUMPKIN = 39,
+  MELON = 40,
+  HAY_BALE = 41,
+  BOOKSHELF = 42,
+  SANDSTONE = 43,
+  TERRACOTTA = 44,
+  PATH_BLOCK = 45,
+  BED_BLOCK = 46,
+  BELL_BLOCK = 47,
+  GLOWSTONE = 48,
 }
 
 // Non-placeable items stored in the same unified InventorySlot.blockId field (100+)
@@ -87,10 +104,36 @@ export enum ItemType {
   ROTTEN_FLESH = 149,
   GUNPOWDER = 150,
   SPIDER_EYE = 151,
+  EMERALD = 152,
+  WHEAT_SEEDS = 153,
+  WHEAT = 154,
+  BREAD = 155,
+  CARROT = 156,
+  POTATO = 157,
+  BEETROOT_SEEDS = 158,
+  BEETROOT = 159,
+  MELON_SLICE = 160,
+  MELON_SEEDS = 161,
+  PUMPKIN_SEEDS = 162,
+  PAPER = 163,
+  BOOK = 164,
+  ENCHANTED_BOOK = 165,
+  FISHING_ROD = 166,
+  WOOD_HOE = 167,
+  STONE_HOE = 168,
+  IRON_HOE = 169,
+  GOLD_HOE = 170,
+  DIAMOND_HOE = 171,
+  IRON_HELMET = 172,
+  IRON_CHESTPLATE = 173,
+  DIAMOND_HELMET = 174,
+  DIAMOND_CHESTPLATE = 175,
+  REDSTONE = 176,
+  LAPIS_LAZULI = 177,
 }
 
 export type AnyItemId = BlockType | ItemType | number;
-export type ToolKind = 'pickaxe' | 'axe' | 'shovel' | 'sword' | 'bow';
+export type ToolKind = 'pickaxe' | 'axe' | 'shovel' | 'sword' | 'bow' | 'hoe';
 export type ToolTier = 'wood' | 'stone' | 'iron' | 'gold' | 'diamond';
 
 export type BlockSoundGroup = 'grass' | 'dirt' | 'stone' | 'wood' | 'sand' | 'glass' | 'leaves' | 'water';
@@ -145,7 +188,131 @@ export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
 export type ShadowQuality = 'off' | 'low' | 'medium' | 'high';
 export type WaterQuality = 'simple' | 'animated';
 export type ParticleQuality = 'low' | 'medium' | 'high';
-export type BiomeType = 'ocean' | 'beach' | 'plains' | 'forest' | 'desert' | 'mountains' | 'snow';
+export type BiomeType =
+  | 'ocean'
+  | 'beach'
+  | 'plains'
+  | 'forest'
+  | 'desert'
+  | 'mountains'
+  | 'snow'
+  | 'savanna'
+  | 'taiga';
+export type VillageBiome = 'plains' | 'savanna' | 'desert' | 'taiga' | 'snow';
+export type VillagerProfession =
+  | 'farmer'
+  | 'librarian'
+  | 'blacksmith'
+  | 'butcher'
+  | 'fisherman'
+  | 'cleric'
+  | 'toolsmith'
+  | 'weaponsmith'
+  | 'armorer';
+export type VillagerState =
+  | 'idle'
+  | 'wandering'
+  | 'working'
+  | 'socializing'
+  | 'trading'
+  | 'going_home'
+  | 'sleeping'
+  | 'fleeing'
+  | 'breeding';
+export type DailyPhase = 'morning' | 'day' | 'evening' | 'night';
+export type BuildingKind =
+  | 'small_house'
+  | 'medium_house'
+  | 'large_house'
+  | 'blacksmith'
+  | 'library'
+  | 'farm_house'
+  | 'butcher_house'
+  | 'church'
+  | 'well'
+  | 'storage';
+
+export interface VillageTrade {
+  id: string;
+  costId: number;
+  costCount: number;
+  resultId: number;
+  resultCount: number;
+  stock: number;
+  maxStock: number;
+}
+
+export interface CropState {
+  cropType: BlockType;
+  stage: number; // 0..3 (3 = mature)
+  growthAcc: number;
+  moist: boolean;
+}
+
+export interface VillageBuilding {
+  kind: BuildingKind;
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  d: number;
+  bedPos?: { x: number; y: number; z: number };
+  workstationPos?: { x: number; y: number; z: number };
+  chestPos?: { x: number; y: number; z: number };
+}
+
+export interface VillageInfo {
+  id: string;
+  name: string;
+  biome: VillageBiome;
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  radius: number;
+  wellPos: { x: number; y: number; z: number };
+  bellPos: { x: number; y: number; z: number };
+  buildings: VillageBuilding[];
+  farmPlots: { x: number; y: number; z: number }[];
+}
+
+export interface VillagerSaveData {
+  id: number;
+  name: string;
+  villageId: string;
+  profession: VillagerProfession;
+  x: number;
+  y: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  isBaby: boolean;
+  babyAge: number;
+  homePos: { x: number; y: number; z: number };
+  workPos: { x: number; y: number; z: number };
+  foodCount: number;
+  trades: VillageTrade[];
+}
+
+export interface IronGolemSaveData {
+  id: number;
+  villageId: string;
+  x: number;
+  y: number;
+  z: number;
+  hp: number;
+}
+
+export interface ActiveVillagerHud {
+  id: number;
+  name: string;
+  profession: VillagerProfession;
+  professionLabel: string;
+  state: VillagerState;
+  dailyPhase: DailyPhase;
+  isBaby: boolean;
+  trades: VillageTrade[];
+}
+
 export type AnimalKind = 'cow' | 'pig' | 'sheep' | 'chicken' | 'horse' | 'wolf' | 'cat' | 'rabbit';
 export type HostileKind = 'zombie' | 'skeleton' | 'creeper' | 'spider' | 'enderman';
 export type EnemyKind = HostileKind;
@@ -217,6 +384,10 @@ export interface SaveData {
   settings: GameSettings;
   furnaces?: [string, FurnaceState][];
   chests?: [string, (InventorySlot | null)[]][];
+  villages?: VillageInfo[];
+  villagers?: VillagerSaveData[];
+  ironGolems?: IronGolemSaveData[];
+  crops?: [string, CropState][];
 }
 
 export interface RunStats {
@@ -263,4 +434,8 @@ export interface HudSnapshot {
   activeStation: ActiveStation | null;
   furnaceState: FurnaceState | null;
   chestSlots: (InventorySlot | null)[] | null;
+  activeVillager?: ActiveVillagerHud | null;
+  villageCount?: number;
+  villagerCount?: number;
+  dailyPhase?: DailyPhase;
 }

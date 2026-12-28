@@ -40,6 +40,32 @@ export const WALK_SPEED = 4.6;
 export const SPRINT_SPEED = 7.4;
 export const FLY_SPEED = 11.5;
 
+export type DoorOpenGetter = (x: number, y: number, z: number) => boolean;
+
+function getBlockSurfaceDrop(blockId: BlockType): number {
+  if (blockId === BlockType.FARMLAND || blockId === BlockType.FARMLAND_MOIST || blockId === BlockType.PATH_BLOCK) {
+    return 0.06;
+  }
+  if (blockId === BlockType.BED_BLOCK) {
+    return 0.42;
+  }
+  return 0;
+}
+
+function isBlockingVoxel(
+  bx: number,
+  by: number,
+  bz: number,
+  getBlock: BlockGetter,
+  isDoorOpen?: DoorOpenGetter,
+): boolean {
+  const id = getBlock(bx, by, bz);
+  if (id === BlockType.DOOR && isDoorOpen?.(bx, by, bz)) {
+    return false;
+  }
+  return isSolidBlock(id);
+}
+
 export function aabbIntersectsWorld(
   x: number,
   y: number,
@@ -47,6 +73,7 @@ export function aabbIntersectsWorld(
   halfW: number,
   height: number,
   getBlock: BlockGetter,
+  isDoorOpen?: DoorOpenGetter,
 ): boolean {
   const minX = Math.floor(x - halfW + 0.001);
   const maxX = Math.floor(x + halfW - 0.001);
@@ -58,9 +85,16 @@ export function aabbIntersectsWorld(
   for (let by = minY; by <= maxY; by++) {
     for (let bz = minZ; bz <= maxZ; bz++) {
       for (let bx = minX; bx <= maxX; bx++) {
-        if (isSolidBlock(getBlock(bx, by, bz))) {
-          return true;
+        const id = getBlock(bx, by, bz);
+        if (!isBlockingVoxel(bx, by, bz, getBlock, isDoorOpen)) {
+          continue;
         }
+        const drop = getBlockSurfaceDrop(id);
+        if (drop > 0) {
+          const topY = by + 1 - drop;
+          if (y + 0.001 >= topY) continue;
+        }
+        return true;
       }
     }
   }
@@ -90,6 +124,7 @@ export function stepBodyPhysics(
   getBlock: BlockGetter,
   isFlying: boolean,
   flyVerticalInput = 0,
+  isDoorOpen?: DoorOpenGetter,
 ): { landedSpeed: number } {
   const halfW = body.width * 0.5;
   const wasOnGround = body.onGround;
@@ -111,7 +146,7 @@ export function stepBodyPhysics(
 
   // Resolve X axis
   const nx = body.x + body.vx * dt;
-  if (!aabbIntersectsWorld(nx, body.y, body.z, halfW, body.height, getBlock)) {
+  if (!aabbIntersectsWorld(nx, body.y, body.z, halfW, body.height, getBlock, isDoorOpen)) {
     body.x = nx;
   } else {
     body.vx = 0;
@@ -119,7 +154,7 @@ export function stepBodyPhysics(
 
   // Resolve Z axis
   const nz = body.z + body.vz * dt;
-  if (!aabbIntersectsWorld(body.x, body.y, nz, halfW, body.height, getBlock)) {
+  if (!aabbIntersectsWorld(body.x, body.y, nz, halfW, body.height, getBlock, isDoorOpen)) {
     body.z = nz;
   } else {
     body.vz = 0;
@@ -128,12 +163,30 @@ export function stepBodyPhysics(
   // Resolve Y axis
   const ny = body.y + body.vy * dt;
   body.onGround = false;
-  if (!aabbIntersectsWorld(body.x, ny, body.z, halfW, body.height, getBlock)) {
+  if (!aabbIntersectsWorld(body.x, ny, body.z, halfW, body.height, getBlock, isDoorOpen)) {
     body.y = ny;
   } else {
     if (body.vy < 0) {
-      // Snap neatly onto top surface of blocking voxel
-      body.y = Math.floor(ny) + 1;
+      // Find exact highest surface under feet so lowered blocks (farmland, path, bed) snap cleanly
+      const minX = Math.floor(body.x - halfW + 0.001);
+      const maxX = Math.floor(body.x + halfW - 0.001);
+      const minZ = Math.floor(body.z - halfW + 0.001);
+      const maxZ = Math.floor(body.z + halfW - 0.001);
+      const checkY = Math.floor(ny + 0.001);
+      let bestTop = Math.floor(ny) + 1;
+      let foundDrop = false;
+      for (let bz = minZ; bz <= maxZ; bz++) {
+        for (let bx = minX; bx <= maxX; bx++) {
+          if (isBlockingVoxel(bx, checkY, bz, getBlock, isDoorOpen)) {
+            const top = checkY + 1 - getBlockSurfaceDrop(getBlock(bx, checkY, bz));
+            if (!foundDrop || top > bestTop) {
+              bestTop = top;
+              foundDrop = true;
+            }
+          }
+        }
+      }
+      body.y = bestTop;
       body.onGround = true;
     } else if (body.vy > 0) {
       body.y = Math.floor(ny + body.height) - body.height - 0.001;

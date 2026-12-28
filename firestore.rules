@@ -1,0 +1,455 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===== Global Hardened Primitives =====
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-HJ-NP-Z2-9]{6}$');
+    }
+
+    function isValidWorldCoordId(id) {
+      return id is string && id.size() >= 7 && id.size() <= 40 && id.matches('^[bd]_-?[0-9]{1,4}_[0-9]{1,3}_-?[0-9]{1,4}$');
+    }
+
+    function isValidChestId(id) {
+      return id is string && id.size() >= 7 && id.size() <= 40 && id.matches('^c_-?[0-9]{1,4}_[0-9]{1,3}_-?[0-9]{1,4}$');
+    }
+
+    function isValidDropId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isRoomMember(roomId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid))
+        && get(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid)).data.connected == true;
+    }
+
+    function isRoomHost(roomId) {
+      return isRoomMember(roomId)
+        && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid;
+    }
+
+    // ===== Validation Blueprints (strict keys, types, bounds; no existing()/diff()) =====
+    function isValidRoom(data, roomId) {
+      return data.keys().hasAll([
+          'roomCode', 'hostId', 'status', 'mode', 'seed', 'maxPlayers',
+          'playerCount', 'timeOfDay', 'dayCount', 'weather', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode', 'hostId', 'status', 'mode', 'seed', 'maxPlayers',
+          'playerCount', 'timeOfDay', 'dayCount', 'weather', 'createdAt', 'updatedAt'
+        ])
+        && isValidRoomCode(data.roomCode) && data.roomCode == roomId
+        && isValidId(data.hostId)
+        && (data.status == 'open' || data.status == 'closed')
+        && (data.mode == 'survival' || data.mode == 'creative')
+        && data.seed is int && data.seed >= -2147483648 && data.seed <= 2147483647
+        && data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 16
+        && data.playerCount is int && data.playerCount >= 0 && data.playerCount <= data.maxPlayers
+        && data.timeOfDay is number && data.timeOfDay >= 0 && data.timeOfDay <= 1
+        && data.dayCount is int && data.dayCount >= 1 && data.dayCount <= 1000000
+        && (data.weather == 'clear' || data.weather == 'rain')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomPlayer(data, playerId) {
+      return data.keys().hasAll([
+          'uid', 'name', 'skinColor', 'x', 'y', 'z', 'yaw', 'pitch',
+          'walking', 'jumping', 'sprinting', 'heldItemId', 'swingSeq',
+          'isHost', 'connected', 'spawnIndex', 'joinedAt', 'lastSeen'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'name', 'skinColor', 'x', 'y', 'z', 'yaw', 'pitch',
+          'walking', 'jumping', 'sprinting', 'heldItemId', 'swingSeq',
+          'isHost', 'connected', 'spawnIndex', 'joinedAt', 'lastSeen'
+        ])
+        && isValidId(data.uid) && data.uid == playerId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 18
+        && isValidHexColor(data.skinColor)
+        && data.x is number && data.x >= -2048 && data.x <= 2048
+        && data.y is number && data.y >= -10 && data.y <= 128
+        && data.z is number && data.z >= -2048 && data.z <= 2048
+        && data.yaw is number && data.yaw >= -1000 && data.yaw <= 1000
+        && data.pitch is number && data.pitch >= -3.2 && data.pitch <= 3.2
+        && data.walking is bool
+        && data.jumping is bool
+        && data.sprinting is bool
+        && data.heldItemId is int && data.heldItemId >= 0 && data.heldItemId <= 10000
+        && data.swingSeq is int && data.swingSeq >= 0 && data.swingSeq <= 1000000000
+        && data.isHost is bool
+        && data.connected is bool
+        && data.spawnIndex is int && data.spawnIndex >= 0 && data.spawnIndex <= 15
+        && data.joinedAt is timestamp
+        && data.lastSeen is timestamp;
+    }
+
+    function isValidWorldChange(data, changeId) {
+      return data.keys().hasAll([
+          'kind', 'x', 'y', 'z', 'blockId', 'open', 'seq', 'byUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'kind', 'x', 'y', 'z', 'blockId', 'open', 'seq', 'byUid', 'updatedAt'
+        ])
+        && (
+          (data.kind == 'block' && changeId.matches('^b_.*')) ||
+          (data.kind == 'door' && changeId.matches('^d_.*'))
+        )
+        && data.x is int && data.x >= -2048 && data.x <= 2048
+        && data.y is int && data.y >= 0 && data.y <= 64
+        && data.z is int && data.z >= -2048 && data.z <= 2048
+        && data.blockId is int && data.blockId >= 0 && data.blockId <= 10000
+        && data.open is bool
+        && data.seq is int && data.seq >= 1 && data.seq <= 1000000000
+        && isValidId(data.byUid) && data.byUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChest(data) {
+      return data.keys().hasAll(['x', 'y', 'z', 'slots', 'seq', 'byUid', 'updatedAt'])
+        && data.keys().hasOnly(['x', 'y', 'z', 'slots', 'seq', 'byUid', 'updatedAt'])
+        && data.x is int && data.x >= -2048 && data.x <= 2048
+        && data.y is int && data.y >= 0 && data.y <= 64
+        && data.z is int && data.z >= -2048 && data.z <= 2048
+        && data.slots is list && data.slots.size() == 27
+        && (data.slots[0] == null || data.slots[0] is map)
+        && data.seq is int && data.seq >= 1 && data.seq <= 1000000000
+        && isValidId(data.byUid) && data.byUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDrop(data, dropId) {
+      return data.keys().hasAll([
+          'dropId', 'itemId', 'count', 'x', 'y', 'z', 'vy',
+          'byUid', 'claimedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'dropId', 'itemId', 'count', 'durability', 'x', 'y', 'z', 'vy',
+          'byUid', 'claimedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidDropId(data.dropId) && data.dropId == dropId
+        && data.itemId is int && data.itemId >= 1 && data.itemId <= 10000
+        && data.count is int && data.count >= 1 && data.count <= 64
+        && (!('durability' in data) || (data.durability is int && data.durability >= 0 && data.durability <= 5000))
+        && data.x is number && data.x >= -2048 && data.x <= 2048
+        && data.y is number && data.y >= -10 && data.y <= 128
+        && data.z is number && data.z >= -2048 && data.z <= 2048
+        && data.vy is number && data.vy >= -50 && data.vy <= 50
+        && isValidId(data.byUid)
+        && (data.claimedBy == null || isValidId(data.claimedBy))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ===== Startup Connection Test =====
+    match /test/connection {
+      allow get: if isVerifiedUser();
+    }
+
+    // ===== Multiplayer Rooms =====
+    match /rooms/{roomId} {
+      // Exact-code lookup only; listing all rooms is forbidden
+      allow get: if isVerifiedUser() && isValidRoomCode(roomId);
+      allow list: if false;
+
+      // Atomically create room + host player doc in the same transaction
+      allow create: if isVerifiedUser()
+        && isValidRoomCode(roomId)
+        && isValidRoom(incoming(), roomId)
+        && incoming().hostId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().playerCount == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid));
+
+      // Action-based atomic updates with terminal-state lock when status == 'closed'
+      allow update: if isVerifiedUser()
+        && isValidRoomCode(roomId)
+        && isValidRoom(incoming(), roomId)
+        && existing().status == 'open'
+        && incoming().roomCode == existing().roomCode
+        && incoming().seed == existing().seed
+        && incoming().mode == existing().mode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Host updates world time/weather or room settings
+          (
+            isRoomHost(roomId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['timeOfDay', 'dayCount', 'weather', 'maxPlayers', 'status', 'updatedAt'])
+            && incoming().playerCount <= incoming().maxPlayers
+          ) ||
+          // Action 2: Player atomically joins an open room (must create/reconnect own player doc)
+          (
+            existing().playerCount < existing().maxPlayers
+            && incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'updatedAt'])
+            && incoming().playerCount == existing().playerCount + 1
+            && existsAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid)).data.connected == true
+          ) ||
+          // Action 3: Player atomically leaves (non-hosts cannot close room; leaving host migrates or closes at 0)
+          (
+            isRoomMember(roomId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'hostId', 'status', 'updatedAt'])
+            && incoming().playerCount == existing().playerCount - 1
+            && incoming().playerCount >= 0
+            && (
+              (existing().hostId != request.auth.uid
+                && incoming().hostId == existing().hostId
+                && incoming().status == existing().status) ||
+              (existing().hostId == request.auth.uid
+                && incoming().playerCount > 0
+                && incoming().hostId != request.auth.uid
+                && incoming().status == existing().status
+                && exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(incoming().hostId))) ||
+              (existing().hostId == request.auth.uid
+                && incoming().playerCount == 0
+                && incoming().status == 'closed')
+            )
+            && (!existsAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid))
+                || getAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(request.auth.uid)).data.connected == false)
+          ) ||
+          // Action 4: Active member migrates stale host (>45s since lastSeen) & decrements playerCount atomically
+          (
+            isRoomMember(roomId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['playerCount', 'hostId', 'updatedAt'])
+            && incoming().playerCount >= 1
+            && incoming().playerCount == existing().playerCount - 1
+            && (
+              incoming().hostId == existing().hostId ||
+              (
+                request.time > get(/databases/$(database)/documents/rooms/$(roomId)/players/$(existing().hostId)).data.lastSeen + duration.value(45, 's')
+                && getAfter(/databases/$(database)/documents/rooms/$(roomId)/players/$(existing().hostId)).data.connected == false
+                && exists(/databases/$(database)/documents/rooms/$(roomId)/players/$(incoming().hostId))
+                && get(/databases/$(database)/documents/rooms/$(roomId)/players/$(incoming().hostId)).data.connected == true
+              )
+            )
+          )
+        );
+
+      allow delete: if false;
+
+      // ===== Subcollection: Players =====
+      match /players/{playerId} {
+        allow get: if isVerifiedUser() && isValidRoomCode(roomId) && isValidId(playerId)
+          && (playerId == request.auth.uid || isRoomMember(roomId));
+        allow list: if isRoomMember(roomId);
+
+        // Create self doc atomically with room creation or room join
+        allow create: if isVerifiedUser()
+          && isValidRoomCode(roomId)
+          && isValidId(playerId)
+          && playerId == request.auth.uid
+          && isValidRoomPlayer(incoming(), playerId)
+          && incoming().connected == true
+          && incoming().joinedAt == request.time
+          && incoming().lastSeen == request.time
+          && (
+            // Host creating room + initial player doc
+            (
+              !exists(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().isHost == true
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == request.auth.uid
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.playerCount == 1
+            ) ||
+            // Joining an existing open room
+            (
+              exists(/databases/$(database)/documents/rooms/$(roomId))
+              && incoming().isHost == false
+              && get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'open'
+              && get(/databases/$(database)/documents/rooms/$(roomId)).data.playerCount < get(/databases/$(database)/documents/rooms/$(roomId)).data.maxPlayers
+              && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.playerCount == get(/databases/$(database)/documents/rooms/$(roomId)).data.playerCount + 1
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidRoomCode(roomId)
+          && isValidId(playerId)
+          && isValidRoomPlayer(incoming(), playerId)
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && (
+            // Action 1: Self updates movement, animations, profile, heartbeat, or leaves
+            (
+              playerId == request.auth.uid
+              && incoming().lastSeen == request.time
+              && (
+                // Normal live state / heartbeat / graceful leave
+                (
+                  existing().connected == true
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'name', 'skinColor', 'x', 'y', 'z', 'yaw', 'pitch',
+                    'walking', 'jumping', 'sprinting', 'heldItemId',
+                    'swingSeq', 'connected', 'isHost', 'lastSeen'
+                  ])
+                  && (
+                    incoming().isHost == existing().isHost ||
+                    (incoming().connected == false && incoming().isHost == false)
+                  )
+                ) ||
+                // Rejoin after leaving/offline (atomically increments room playerCount)
+                (
+                  existing().connected == false
+                  && incoming().connected == true
+                  && get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'open'
+                  && get(/databases/$(database)/documents/rooms/$(roomId)).data.playerCount < get(/databases/$(database)/documents/rooms/$(roomId)).data.maxPlayers
+                  && incoming().isHost == (get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == playerId)
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'name', 'skinColor', 'x', 'y', 'z', 'yaw', 'pitch',
+                    'walking', 'jumping', 'sprinting', 'heldItemId',
+                    'swingSeq', 'connected', 'isHost', 'spawnIndex', 'lastSeen'
+                  ])
+                  && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.playerCount == get(/databases/$(database)/documents/rooms/$(roomId)).data.playerCount + 1
+                ) ||
+                // Self host flag sync with authoritative room.hostId
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['isHost', 'lastSeen'])
+                  && incoming().isHost == (get(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == playerId)
+                )
+              )
+            ) ||
+            // Action 2: Active room member promotes new host or marks stale player offline (>45s)
+            (
+              isRoomMember(roomId)
+              && playerId != request.auth.uid
+              && (
+                (
+                  existing().connected == true
+                  && incoming().connected == false
+                  && request.time > existing().lastSeen + duration.value(45, 's')
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['connected', 'isHost'])
+                  && incoming().isHost == false
+                ) ||
+                (
+                  existing().connected == true
+                  && incoming().isHost == true
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['isHost'])
+                  && getAfter(/databases/$(database)/documents/rooms/$(roomId)).data.hostId == playerId
+                )
+              )
+            )
+          );
+
+        allow delete: if false;
+      }
+
+      // ===== Subcollection: World Changes (Blocks & Doors) =====
+      match /worldChanges/{changeId} {
+        allow get: if isRoomMember(roomId) && isValidWorldCoordId(changeId);
+        allow list: if isRoomMember(roomId);
+
+        allow create: if isRoomMember(roomId)
+          && isValidWorldCoordId(changeId)
+          && isValidWorldChange(incoming(), changeId)
+          && incoming().seq == 1
+          && incoming().updatedAt == request.time;
+
+        allow update: if isRoomMember(roomId)
+          && isValidWorldCoordId(changeId)
+          && isValidWorldChange(incoming(), changeId)
+          && incoming().kind == existing().kind
+          && incoming().x == existing().x
+          && incoming().y == existing().y
+          && incoming().z == existing().z
+          && incoming().seq == existing().seq + 1
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['blockId', 'open', 'seq', 'byUid', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // ===== Subcollection: Shared Chests =====
+      match /chests/{chestId} {
+        allow get: if isRoomMember(roomId) && isValidChestId(chestId);
+        allow list: if isRoomMember(roomId);
+
+        allow create: if isRoomMember(roomId)
+          && isValidChestId(chestId)
+          && isValidChest(incoming())
+          && incoming().seq == 1
+          && incoming().updatedAt == request.time;
+
+        allow update: if isRoomMember(roomId)
+          && isValidChestId(chestId)
+          && isValidChest(incoming())
+          && incoming().x == existing().x
+          && incoming().y == existing().y
+          && incoming().z == existing().z
+          && incoming().seq == existing().seq + 1
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['slots', 'seq', 'byUid', 'updatedAt']);
+
+        allow delete: if isRoomMember(roomId) && isValidChestId(chestId);
+      }
+
+      // ===== Subcollection: Dropped Items (Atomic Pickup) =====
+      match /drops/{dropId} {
+        allow get: if isRoomMember(roomId) && isValidDropId(dropId);
+        allow list: if isRoomMember(roomId);
+
+        allow create: if isRoomMember(roomId)
+          && isValidDropId(dropId)
+          && isValidDrop(incoming(), dropId)
+          && incoming().byUid == request.auth.uid
+          && incoming().claimedBy == null
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        // Strictly single-winner atomic transition: claimedBy null -> request.auth.uid
+        allow update: if isRoomMember(roomId)
+          && isValidDropId(dropId)
+          && isValidDrop(incoming(), dropId)
+          && existing().claimedBy == null
+          && incoming().claimedBy == request.auth.uid
+          && incoming().dropId == existing().dropId
+          && incoming().itemId == existing().itemId
+          && incoming().count == existing().count
+          && incoming().x == existing().x
+          && incoming().y == existing().y
+          && incoming().z == existing().z
+          && incoming().vy == existing().vy
+          && incoming().byUid == existing().byUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['claimedBy', 'updatedAt']);
+
+        // Only the atomic claimant may delete their claimed drop doc
+        allow delete: if isRoomMember(roomId)
+          && isValidDropId(dropId)
+          && existing().claimedBy != null
+          && existing().claimedBy == request.auth.uid;
+      }
+    }
+  }
+}
