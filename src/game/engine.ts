@@ -110,9 +110,19 @@ import {
 } from './survival';
 import { createCrackTextures, createVoxelTextureAtlas, VoxelTextureAtlas } from './textures';
 import {
+  buildHeldItemMesh,
+  clearHeldSlotGroup,
+  createHeldVisualContext,
+  disposeHeldVisualContext,
+  disposeItemModelCache,
+  HeldVisualContext,
+} from './itemModels';
+import {
   classifyTouchEnd,
   classifyTouchMove,
+  getCloudClusterDetail,
   getParticleBurstCount,
+  getPixelRatioCap,
   getShadowMapSize,
   getSkyColorsForTime,
   TOUCH_DRAG_THRESHOLD_PX,
@@ -360,7 +370,9 @@ export class GoblockEngine {
   private skyDome: THREE.Mesh;
   private skyMat: THREE.ShaderMaterial;
   private sunMesh: THREE.Mesh;
+  private sunGlowMesh: THREE.Mesh;
   private moonMesh: THREE.Mesh;
+  private moonGlowMesh: THREE.Mesh;
   private starPoints: THREE.Points;
   private cloudGroup: THREE.Group;
   private rainLines: THREE.LineSegments;
@@ -375,8 +387,12 @@ export class GoblockEngine {
   private chunkGroup = new THREE.Group();
   private chunkMeshes = new Map<string, ChunkMeshes>();
 
+  private heldVisualCtx: HeldVisualContext;
+  private lastHeldVisualId = -1;
   private playerRig: PlayerRig;
   private viewModelGroup: THREE.Group;
+  private viewArmGroup: THREE.Group;
+  private viewItemSlot: THREE.Group;
   private viewBlockMesh: THREE.Mesh;
   private highlightBox: THREE.LineSegments;
   private crackOverlay: THREE.Mesh;
@@ -431,6 +447,11 @@ export class GoblockEngine {
   private walkPhase = 0;
   private stepTimer = 0;
   private swingTimer = 0;
+  private equipTimer = 0;
+  private eatTimer = 0;
+  private eatColorHex = '#d97706';
+  private lookSwayX = 0;
+  private lookSwayY = 0;
   private hitstopTimer = 0;
   private shakeTrauma = 0;
   private damageFlash = 0;
@@ -627,8 +648,9 @@ export class GoblockEngine {
     this.skyDome.renderOrder = -10;
     this.scene.add(this.skyDome);
 
-    // Textures & shared chunk materials
+    // Textures, 3D held item context & shared chunk materials
     this.atlas = createVoxelTextureAtlas(this.renderer.capabilities.getMaxAnisotropy());
+    this.heldVisualCtx = createHeldVisualContext(this.atlas.texture, this.atlas.itemPixelCanvases);
     this.crackTextures = createCrackTextures();
     callbacks.onIconsReady(this.atlas.iconDataUrls);
 
@@ -710,18 +732,38 @@ export class GoblockEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Celestial sun & moon + stars
+    // Celestial sun & moon + soft layered glow halos + stars
     this.sunMesh = new THREE.Mesh(
       new THREE.BoxGeometry(8, 8, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffe99a, fog: false }),
+      new THREE.MeshBasicMaterial({ color: 0xfff0aa, fog: false }),
+    );
+    this.sunGlowMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(15, 15, 15),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd275,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+        fog: false,
+      }),
     );
     this.moonMesh = new THREE.Mesh(
       new THREE.BoxGeometry(6, 6, 6),
-      new THREE.MeshBasicMaterial({ color: 0xdce7ff, fog: false }),
+      new THREE.MeshBasicMaterial({ color: 0xe6eeff, fog: false }),
     );
-    this.scene.add(this.sunMesh, this.moonMesh);
+    this.moonGlowMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(11.5, 11.5, 11.5),
+      new THREE.MeshBasicMaterial({
+        color: 0x9ab8ff,
+        transparent: true,
+        opacity: 0.2,
+        depthWrite: false,
+        fog: false,
+      }),
+    );
+    this.scene.add(this.sunMesh, this.sunGlowMesh, this.moonMesh, this.moonGlowMesh);
 
-    const starCount = 260;
+    const starCount = 320;
     const starPos = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
@@ -735,28 +777,49 @@ export class GoblockEngine {
     starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
     this.starPoints = new THREE.Points(
       starGeo,
-      new THREE.PointsMaterial({ color: 0xeaf2ff, size: 1.2, sizeAttenuation: true, transparent: true, opacity: 0, fog: false }),
+      new THREE.PointsMaterial({ color: 0xeaf2ff, size: 1.35, sizeAttenuation: true, transparent: true, opacity: 0, fog: false }),
     );
     this.scene.add(this.starPoints);
 
-    // Blocky drifting clouds
+    // Multi-layered blocky drifting clouds
     this.cloudGroup = new THREE.Group();
     const cloudMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.82,
       fog: true,
     });
+    const cloudShadeMat = new THREE.MeshBasicMaterial({
+      color: 0xe2ecf7,
+      transparent: true,
+      opacity: 0.65,
+      fog: true,
+    });
+    const richClouds = getCloudClusterDetail(this.settings.graphicsQuality) === 'rich';
     for (let i = 0; i < 18; i++) {
+      const cluster = new THREE.Group();
       const w = 6 + (i % 4) * 3;
       const d = 4 + (i % 3) * 2.5;
-      const cloud = new THREE.Mesh(new THREE.BoxGeometry(w, 1.4, d), cloudMat);
-      cloud.position.set(
+      const base = new THREE.Mesh(new THREE.BoxGeometry(w, 1.35, d), cloudMat);
+      cluster.add(base);
+      if (i % 2 === 0) {
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.62, 0.95, d * 0.68), cloudMat);
+        cap.position.set((i % 3 === 0 ? 1 : -1) * w * 0.14, 0.95, 0);
+        cap.userData.isDetail = true;
+        cap.visible = richClouds;
+        cluster.add(cap);
+        const belly = new THREE.Mesh(new THREE.BoxGeometry(w * 0.96, 0.35, d * 0.96), cloudShadeMat);
+        belly.position.y = -0.82;
+        belly.userData.isDetail = true;
+        belly.visible = richClouds;
+        cluster.add(belly);
+      }
+      cluster.position.set(
         ((i * 23) % 120) - 60,
         WORLD_HEIGHT + 5 + (i % 3) * 2,
         ((i * 37) % 120) - 60,
       );
-      this.cloudGroup.add(cloud);
+      this.cloudGroup.add(cluster);
     }
     this.cloudGroup.visible = this.settings.clouds;
     this.scene.add(this.cloudGroup);
@@ -816,16 +879,38 @@ export class GoblockEngine {
     this.playerRig.group.visible = false;
     this.scene.add(this.playerRig.group);
 
-    // First-person held block viewmodel attached to camera (hidden on title screen)
+    // First-person voxel right hand + 3D held item/tool/block viewmodel attached to camera
     this.viewModelGroup = new THREE.Group();
-    this.viewModelGroup.position.set(0.52, -0.44, -0.72);
+    this.viewModelGroup.position.set(0.56, -0.38, -0.82);
     this.viewModelGroup.visible = false;
+
+    this.viewArmGroup = new THREE.Group();
+    const fpSleeveMat = new THREE.MeshStandardMaterial({ color: 0x2d8a9e, roughness: 0.8 });
+    const fpCuffMat = new THREE.MeshStandardMaterial({ color: 0x226d7d, roughness: 0.85 });
+    const fpSkinMat = new THREE.MeshStandardMaterial({ color: 0xe3b18a, roughness: 0.82 });
+    const fpForearm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.36), fpSkinMat);
+    fpForearm.position.set(0.06, -0.06, 0.08);
+    const fpCuff = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.06), fpCuffMat);
+    fpCuff.position.set(0.06, -0.06, 0.27);
+    const fpSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.175, 0.26), fpSleeveMat);
+    fpSleeve.position.set(0.06, -0.06, 0.42);
+    this.viewArmGroup.add(fpForearm, fpCuff, fpSleeve);
+    this.viewArmGroup.position.set(0.0, 0.08, -0.04);
+    this.viewArmGroup.rotation.set(0.32, -0.32, -0.16);
+    this.viewModelGroup.add(this.viewArmGroup);
+
+    this.viewItemSlot = new THREE.Group();
+    this.viewItemSlot.position.set(0.0, 0.04, 0.0);
+    this.viewModelGroup.add(this.viewItemSlot);
+
+    // Kept hidden as legacy reference for clean fallback
     this.viewBlockMesh = new THREE.Mesh(
       new THREE.BoxGeometry(0.32, 0.32, 0.32),
       new THREE.MeshStandardMaterial({ color: 0xb58d53, roughness: 0.78 }),
     );
-    this.viewBlockMesh.rotation.set(0.22, 0.62, 0.08);
+    this.viewBlockMesh.visible = false;
     this.viewModelGroup.add(this.viewBlockMesh);
+
     this.camera.add(this.viewModelGroup);
 
     // Targeted block wireframe highlight + break crack overlay
@@ -1282,6 +1367,9 @@ export class GoblockEngine {
 
   public selectSlot(index: number) {
     if (index < 0 || index >= HOTBAR_SIZE) return;
+    if (index !== this.selectedSlot) {
+      this.equipTimer = 0.2;
+    }
     this.selectedSlot = index;
     this.updateHeldBlockVisual();
     this.emitHud();
@@ -1423,6 +1511,12 @@ export class GoblockEngine {
     this.settings = { ...next };
     this.sound.setSettings(next.soundEnabled, next.masterVolume);
     this.cloudGroup.visible = next.clouds;
+    const richClouds = getCloudClusterDetail(next.graphicsQuality) === 'rich';
+    for (const cluster of this.cloudGroup.children) {
+      for (const child of cluster.children) {
+        if (child.userData.isDetail) child.visible = richClouds;
+      }
+    }
     this.dustPoints.visible = next.particleQuality !== 'low';
     this.waterUniforms.uWaveAmp.value = next.waterQuality === 'animated' ? 1 : 0;
     this.foliageUniforms.uWindAmp.value = next.graphicsQuality === 'low' ? 0 : 1;
@@ -1448,9 +1542,10 @@ export class GoblockEngine {
     }
 
     this.renderer.setPixelRatio(
-      this.isSoftwareGl
-        ? 1
-        : Math.min(window.devicePixelRatio || 1, next.graphicsQuality === 'low' ? 1 : this.isTouch ? 1.5 : 2),
+      Math.min(
+        window.devicePixelRatio || 1,
+        getPixelRatioCap(next.graphicsQuality, this.isTouch, this.isSoftwareGl),
+      ),
     );
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.near = this.getFogNear();
@@ -1561,6 +1656,8 @@ export class GoblockEngine {
     const sens = 0.0048 * this.settings.lookSensitivity;
     this.yaw -= dx * sens;
     this.pitch = Math.max(-Math.PI / 2 + 0.06, Math.min(Math.PI / 2 - 0.06, this.pitch - dy * sens));
+    this.lookSwayX = Math.max(-0.08, Math.min(0.08, this.lookSwayX - dx * 0.0012));
+    this.lookSwayY = Math.max(-0.08, Math.min(0.08, this.lookSwayY + dy * 0.0012));
   }
 
   public setTouchJump(held: boolean) {
@@ -1776,42 +1873,27 @@ export class GoblockEngine {
 
   private updateHeldBlockVisual() {
     const slot = this.inventory[this.selectedSlot];
-    const hasBlock = !!slot && isPlaceableBlock(slot.blockId);
-    if (hasBlock) {
-      const def = getBlockDef(slot!.blockId);
-      const tileIdx = def.textures.side;
-      const tx = tileIdx % 8;
-      const ty = Math.floor(tileIdx / 8);
-      const step = 1 / 8;
-      const inset = 0.004;
-      const u0 = tx * step + inset;
-      const u1 = (tx + 1) * step - inset;
-      const v1 = 1 - ty * step - inset;
-      const v0 = 1 - (ty + 1) * step + inset;
+    const itemId = slot && slot.count > 0 ? slot.blockId : 0;
+    if (itemId === this.lastHeldVisualId) return;
+    this.lastHeldVisualId = itemId;
 
-      const geo = this.viewBlockMesh.geometry as THREE.BoxGeometry;
-      const uv = geo.attributes.uv as THREE.BufferAttribute;
-      for (let f = 0; f < 6; f++) {
-        const base = f * 4;
-        uv.setXY(base + 0, u0, v1);
-        uv.setXY(base + 1, u1, v1);
-        uv.setXY(base + 2, u0, v0);
-        uv.setXY(base + 3, u1, v0);
-      }
-      uv.needsUpdate = true;
+    clearHeldSlotGroup(this.viewItemSlot);
+    clearHeldSlotGroup(this.playerRig.heldItemSlot);
+    this.viewBlockMesh.visible = false;
+    this.playerRig.heldBlock.visible = false;
 
-      const mat = this.viewBlockMesh.material as THREE.MeshStandardMaterial;
-      mat.map = this.atlas.texture;
-      mat.color.setHex(0xffffff);
-      mat.roughness = 0.82;
-      mat.needsUpdate = true;
-
-      (this.playerRig.heldBlock.material as THREE.MeshStandardMaterial).color.set(def.mapColor);
-      this.viewBlockMesh.visible = true;
-      this.playerRig.heldBlock.visible = true;
+    if (itemId > 0) {
+      const fpMesh = buildHeldItemMesh(itemId, this.heldVisualCtx, 'first');
+      if (fpMesh) this.viewItemSlot.add(fpMesh);
+      const tpMesh = buildHeldItemMesh(itemId, this.heldVisualCtx, 'third');
+      if (tpMesh) this.playerRig.heldItemSlot.add(tpMesh);
+      // Adjust bare arm pose so empty hand reads clearly and holding an item grips naturally
+      this.viewArmGroup.position.set(0.02, -0.06, 0.06);
+      this.viewArmGroup.rotation.set(0.26, -0.26, -0.12);
+      this.equipTimer = Math.max(this.equipTimer, 0.14);
     } else {
-      this.viewBlockMesh.visible = false;
-      this.playerRig.heldBlock.visible = false;
+      this.viewArmGroup.position.set(-0.04, 0.08, -0.04);
+      this.viewArmGroup.rotation.set(0.32, -0.34, -0.16);
     }
   }
 
@@ -2042,7 +2124,16 @@ export class GoblockEngine {
             this.survival.health = Math.min(MAX_HEALTH, this.survival.health + itemDef.foodHealth);
           }
           this.swingTimer = 0.2;
+          this.eatTimer = 0.42;
+          this.eatColorHex = itemDef.mapColor || '#d97706';
           this.sound.playPickup();
+          this.spawnParticles(
+            this.playerBody.x,
+            this.playerBody.y + 1.35,
+            this.playerBody.z,
+            this.eatColorHex,
+            6,
+          );
           this.updateHeldBlockVisual();
           this.emitHud();
           return true;
@@ -2266,6 +2357,10 @@ export class GoblockEngine {
     best.body.vz = (kz / kl) * 6.5;
     best.body.vy = 4.2;
 
+    const isCrit = !this.playerBody.onGround && this.playerBody.vy < -0.5;
+    if (isCrit) {
+      this.spawnParticles(best.body.x, best.body.y + Math.min(1.2, best.body.height * 0.7), best.body.z, '#fde047', 12);
+    }
     this.spawnParticles(best.body.x, best.body.y + Math.min(1.1, best.body.height * 0.6), best.body.z, '#e85d5d', 9);
     if (best.hp <= 0) {
       this.handleEnemyDefeated(best);
@@ -2481,20 +2576,41 @@ export class GoblockEngine {
     this.sunLight.target.position.set(this.playerBody.x, this.playerBody.y, this.playerBody.z);
 
     this.sunMesh.position.set(this.playerBody.x + sunX, this.playerBody.y + sunY, this.playerBody.z + sunZ);
+    this.sunGlowMesh.position.copy(this.sunMesh.position);
     this.moonMesh.position.set(this.playerBody.x - sunX, this.playerBody.y - sunY, this.playerBody.z - sunZ);
+    this.moonGlowMesh.position.copy(this.moonMesh.position);
 
     const sky = getSkyColorsForTime(t, this.weather === 'rain');
     _colorTop.setHex(sky.topHex);
     _colorHorizon.setHex(sky.horizonHex);
     _color.setHex(sky.fogHex);
 
+    const sunGlowMat = this.sunGlowMesh.material as THREE.MeshBasicMaterial;
+    sunGlowMat.color.setHex(sky.sunsetFactor > 0.25 ? 0xff9a44 : 0xffe48f);
+    sunGlowMat.opacity = Math.max(0.08, sky.sunFactor * 0.28 + sky.sunsetFactor * 0.14);
+    const moonGlowMat = this.moonGlowMesh.material as THREE.MeshBasicMaterial;
+    moonGlowMat.opacity = sky.nightFactor * (this.weather === 'rain' ? 0.08 : 0.24);
+
     this.skyMat.uniforms.uTopColor.value.copy(_colorTop);
     this.skyMat.uniforms.uHorizonColor.value.copy(_colorHorizon);
     this.skyDome.position.copy(this.camera.position);
 
-    this.scene.background = _color;
-    if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.color.copy(_color);
+    // Smooth underwater tint & tighter atmospheric fog when submerged
+    if (this.playerBody.inWater) {
+      _color.setHex(0x16538f);
+      this.scene.background = _color;
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.color.copy(_color);
+        this.scene.fog.near = 2;
+        this.scene.fog.far = 26;
+      }
+    } else {
+      this.scene.background = _color;
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.color.copy(_color);
+        this.scene.fog.near = this.getFogNear();
+        this.scene.fog.far = this.getFogFar();
+      }
     }
 
     const rainDim = this.weather === 'rain' ? 0.62 : 1.0;
@@ -2506,7 +2622,8 @@ export class GoblockEngine {
     this.hemiLight.color.setHex(sky.sunFactor > 0.3 ? 0xb8dcff : 0x3b4d73);
 
     const starMat = this.starPoints.material as THREE.PointsMaterial;
-    starMat.opacity = sky.nightFactor * (this.weather === 'rain' ? 0.15 : 0.92);
+    const twinkle = 0.88 + Math.sin(this.waterUniforms.uTime.value * 1.6) * 0.12;
+    starMat.opacity = sky.nightFactor * (this.weather === 'rain' ? 0.15 : 0.94) * twinkle;
     this.starPoints.position.set(this.playerBody.x, 0, this.playerBody.z);
   }
 
@@ -3451,14 +3568,28 @@ export class GoblockEngine {
       this.camera.rotation.x = this.pitch + sy * 0.4;
       this.camera.rotation.z = 0;
 
-      // Held block viewmodel sway & swing
+      // First-person voxel arm + held 3D item/tool sway, equip drop-rise, eat bob & swing arc
+      this.equipTimer = Math.max(0, this.equipTimer - dt);
+      this.eatTimer = Math.max(0, this.eatTimer - dt);
+      this.lookSwayX = THREE.MathUtils.damp(this.lookSwayX, 0, 10, dt);
+      this.lookSwayY = THREE.MathUtils.damp(this.lookSwayY, 0, 10, dt);
+
       const swingAmt = this.swingTimer > 0 ? Math.sin((this.swingTimer / 0.26) * Math.PI) : 0;
+      const equipDrop = this.equipTimer > 0 ? Math.sin((this.equipTimer / 0.2) * Math.PI * 0.5) * 0.26 : 0;
+      const eatBob = this.eatTimer > 0 ? Math.sin(this.eatTimer * 36) * 0.045 : 0;
+      const eatLift = this.eatTimer > 0 ? 0.16 : 0;
+      const idleBreath = Math.sin(this.waterUniforms.uTime.value * 2.1) * 0.008;
+
       this.viewModelGroup.position.set(
-        0.52 + Math.cos(this.walkPhase) * 0.015,
-        -0.44 + Math.abs(Math.sin(this.walkPhase)) * 0.018 - swingAmt * 0.08,
-        -0.72 + swingAmt * 0.12,
+        0.56 + Math.cos(this.walkPhase) * 0.018 + this.lookSwayX - swingAmt * 0.14 - (eatLift * 0.9),
+        -0.38 + Math.abs(Math.sin(this.walkPhase)) * 0.022 + idleBreath - swingAmt * 0.07 - equipDrop + eatLift + eatBob,
+        -0.82 + swingAmt * 0.14 - (eatLift * 0.25),
       );
-      this.viewModelGroup.rotation.set(-swingAmt * 0.9, -swingAmt * 0.35, 0);
+      this.viewModelGroup.rotation.set(
+        -swingAmt * 0.88 - eatLift * 0.4 + this.lookSwayY * 0.45,
+        -swingAmt * 0.42 + this.lookSwayX * 0.55,
+        swingAmt * 0.24 - equipDrop * 0.35,
+      );
     } else {
       // Third-person camera trailing behind player with voxel wall pull-in
       this.getLookDirection(_vecForward);
@@ -3944,6 +4075,8 @@ export class GoblockEngine {
     const sens = 0.0022 * this.settings.lookSensitivity;
     this.yaw -= e.movementX * sens;
     this.pitch = Math.max(-Math.PI / 2 + 0.06, Math.min(Math.PI / 2 - 0.06, this.pitch - e.movementY * sens));
+    this.lookSwayX = Math.max(-0.08, Math.min(0.08, this.lookSwayX - e.movementX * 0.00055));
+    this.lookSwayY = Math.max(-0.08, Math.min(0.08, this.lookSwayY + e.movementY * 0.00055));
   };
 
   private onWheel = (e: WheelEvent) => {
@@ -4038,6 +4171,8 @@ export class GoblockEngine {
     this.clearEnemiesAndDrops();
     this.clearRemotePlayers();
     this.clearVillagesAndCrops();
+    disposeHeldVisualContext(this.heldVisualCtx);
+    disposeItemModelCache();
     this.atlas.dispose();
     for (const tex of this.crackTextures) tex.dispose();
     this.skyDome.geometry.dispose();
@@ -4810,6 +4945,10 @@ export class GoblockEngine {
     rig.group.position.set(p.x, p.y, p.z);
     rig.group.rotation.y = p.yaw + Math.PI;
     rig.group.visible = p.connected;
+    if (p.heldItemId > 0) {
+      const m = buildHeldItemMesh(p.heldItemId, this.heldVisualCtx, 'third');
+      if (m) rig.heldItemSlot.add(m);
+    }
     this.scene.add(rig.group);
     this.remotePlayers.set(p.id, {
       id: p.id,
@@ -4867,13 +5006,15 @@ export class GoblockEngine {
     rp.walking = state.walking;
     rp.jumping = state.jumping;
     rp.sprinting = state.sprinting;
+    const prevHeld = rp.heldItemId;
     rp.heldItemId = state.heldItemId;
-    if (state.heldItemId > 0) {
-      const def = getItemDef(state.heldItemId);
-      rp.rig.heldMesh.visible = true;
-      (rp.rig.heldMesh.material as THREE.MeshStandardMaterial).color.set(def.mapColor);
-    } else {
+    if (prevHeld !== state.heldItemId) {
+      clearHeldSlotGroup(rp.rig.heldItemSlot);
       rp.rig.heldMesh.visible = false;
+      if (state.heldItemId > 0) {
+        const m = buildHeldItemMesh(state.heldItemId, this.heldVisualCtx, 'third');
+        if (m) rp.rig.heldItemSlot.add(m);
+      }
     }
   }
 

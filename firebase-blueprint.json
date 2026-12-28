@@ -263,6 +263,45 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "Immutable in-room chat message written by an active room member (no PII).",
+      "type": "object",
+      "properties": {
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the message author (immutable)."
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "description": "Sanitized in-game display name."
+        },
+        "skinColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Hex accent color matching the author's avatar."
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Plain-text chat message body."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["senderUid", "senderName", "skinColor", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -285,6 +324,10 @@
     "/rooms/{roomId}/drops/{dropId}": {
       "schema": { "$ref": "#/entities/RoomDrop" },
       "description": "Dropped world items with transactional single-winner claiming."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RoomMessage" },
+      "description": "Bounded live chat history for active multiplayer room members."
     }
   }
 }

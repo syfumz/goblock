@@ -8,9 +8,21 @@ import {
   isMovementSignificant,
   OFFLINE_PLAYER_MS,
   pickNextHostCandidate,
+  sanitizeChatText,
   serializeChestSlots,
   STALE_PLAYER_MS,
 } from './firestoreMultiplayer.ts';
+import {
+  CRAFTING_RECIPES,
+  filterCraftingRecipes,
+  getRecipeCategory,
+  splitStackCounts,
+} from './crafting.ts';
+import {
+  getAmbientDustCount,
+  getCloudClusterDetail,
+  getPixelRatioCap,
+} from './graphicsConfig.ts';
 import { CHEST_SLOT_COUNT } from './netProtocol.ts';
 import { BlockType } from './types.ts';
 
@@ -88,4 +100,32 @@ test('serializeChestSlots always returns 27 Firestore-safe entries without undef
   assert.deepEqual(serialized[0], { blockId: BlockType.PLANKS, count: 12 });
   assert.equal('durability' in serialized[0]!, false);
   assert.deepEqual(serialized[1], { blockId: BlockType.COBBLESTONE, count: 5, durability: 50 });
+});
+
+test('sanitizeChatText strips control newlines, trims whitespace, and caps length to 160 chars', () => {
+  assert.equal(sanitizeChatText('  Halo\n\tdunia   GOBLOCK!  '), 'Halo dunia GOBLOCK!');
+  assert.equal(sanitizeChatText('   '), '');
+  assert.equal(sanitizeChatText('a'.repeat(220)).length, 160);
+});
+
+test('graphics quality preset helpers genuinely differentiate low, medium, high, and ultra', () => {
+  assert.equal(getPixelRatioCap('low', false, false), 1);
+  assert.equal(getPixelRatioCap('medium', false, false), 1.5);
+  assert.equal(getPixelRatioCap('high', false, false), 1.75);
+  assert.equal(getPixelRatioCap('ultra', false, false), 2);
+  assert.equal(getPixelRatioCap('ultra', false, true), 1);
+  assert.equal(getAmbientDustCount('low'), 0);
+  assert.ok(getAmbientDustCount('high') > getAmbientDustCount('medium'));
+  assert.equal(getCloudClusterDetail('low'), 'simple');
+  assert.equal(getCloudClusterDetail('ultra'), 'rich');
+});
+
+test('crafting category filter, search, and stack split math behave accurately', () => {
+  const swords = filterCraftingRecipes(CRAFTING_RECIPES, 'tools', 'pedang');
+  assert.ok(swords.length >= 4);
+  for (const r of swords) assert.equal(getRecipeCategory(r), 'tools');
+  assert.equal(filterCraftingRecipes(CRAFTING_RECIPES, 'all', 'xyznonexistent').length, 0);
+  assert.deepEqual(splitStackCounts(1), { keep: 1, split: 0 });
+  assert.deepEqual(splitStackCounts(5), { keep: 2, split: 3 });
+  assert.deepEqual(splitStackCounts(64), { keep: 32, split: 32 });
 });

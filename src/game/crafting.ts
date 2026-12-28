@@ -711,3 +711,64 @@ export function autoFillRecipeToGrid(
 
   return { inventory: nextInv, grid: nextGrid };
 }
+
+export type RecipeCategory = 'all' | 'tools' | 'building' | 'station' | 'food' | 'misc';
+
+export function getRecipeCategory(recipe: CraftingRecipe): Exclude<RecipeCategory, 'all'> {
+  const id = recipe.id;
+  if (
+    id.includes('pickaxe') ||
+    id.includes('axe') ||
+    id.includes('shovel') ||
+    id.includes('sword') ||
+    id.includes('hoe') ||
+    id === 'bow' ||
+    id === 'arrow' ||
+    id === 'shears' ||
+    id === 'bucket' ||
+    id === 'fishing_rod' ||
+    id.includes('helmet') ||
+    id.includes('chestplate')
+  ) {
+    return 'tools';
+  }
+  if (id === 'crafting_table' || id === 'furnace' || id === 'chest' || id === 'torch') {
+    return 'station';
+  }
+  if (
+    id.startsWith('planks_') ||
+    id === 'ladder' ||
+    id === 'door' ||
+    id === 'fence' ||
+    id === 'trapdoor' ||
+    id === 'bookshelf' ||
+    id === 'hay_bale'
+  ) {
+    return 'building';
+  }
+  if (id === 'bread' || id.includes('seeds')) {
+    return 'food';
+  }
+  return 'misc';
+}
+
+export function filterCraftingRecipes(
+  recipes: CraftingRecipe[],
+  category: RecipeCategory,
+  searchQuery: string,
+): CraftingRecipe[] {
+  const q = searchQuery.trim().toLowerCase();
+  return recipes.filter((r) => {
+    if (category !== 'all' && getRecipeCategory(r) !== category) return false;
+    if (q.length > 0 && !r.label.toLowerCase().includes(q) && !r.id.toLowerCase().includes(q)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function splitStackCounts(totalCount: number): { keep: number; split: number } {
+  if (totalCount <= 1) return { keep: totalCount, split: 0 };
+  const split = Math.ceil(totalCount / 2);
+  return { keep: totalCount - split, split };
+}

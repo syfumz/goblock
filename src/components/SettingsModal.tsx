@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { X, Volume2, VolumeX, Maximize2, Minimize2 } from 'lucide-react';
 import { getPresetSettings } from '../game/graphicsConfig';
 import { GameSettings, GraphicsQuality, ParticleQuality, ShadowQuality, WaterQuality } from '../game/types';
@@ -50,6 +51,21 @@ export function SettingsModal({
   onChange,
   onClose,
 }: SettingsModalProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
+
+  const shadowLabel = SHADOW_OPTIONS.find((o) => o.value === settings.shadowQuality)?.label ?? settings.shadowQuality;
+  const particleLabel = PARTICLE_OPTIONS.find((o) => o.value === settings.particleQuality)?.label ?? settings.particleQuality;
+
   return (
     <div
       className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-4"
@@ -59,10 +75,10 @@ export function SettingsModal({
       aria-label="Pengaturan"
     >
       <div className="voxel-panel w-full max-w-[460px] max-h-[90vh] overflow-y-auto p-4 sm:p-5 flex flex-col gap-4">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
             <h2 className="font-display font-bold text-xl text-white">Pengaturan</h2>
-            <p className="text-[11px] text-slate-300">
+            <p className="text-[11px] text-slate-300 leading-snug">
               {isTouch
                 ? 'Rekomendasi HP: Sedang atau Rendah agar lancar'
                 : 'Rekomendasi PC: Tinggi atau Ultra untuk bayangan penuh'}
@@ -96,6 +112,24 @@ export function SettingsModal({
                 {opt.label}
               </button>
             ))}
+          </div>
+          <div className="grid grid-cols-4 gap-1 px-2 py-1.5 bg-slate-950/60 border border-white/10 text-[10px] font-mono text-slate-300 text-center">
+            <div>
+              <div className="text-slate-500">Chunk</div>
+              <div className="text-emerald-300 font-bold">{settings.renderDistance}</div>
+            </div>
+            <div>
+              <div className="text-slate-500">Bayangan</div>
+              <div className="text-amber-300 font-bold">{shadowLabel}</div>
+            </div>
+            <div>
+              <div className="text-slate-500">Air</div>
+              <div className="text-sky-300 font-bold">{settings.waterQuality === 'animated' ? 'Ombak' : 'Datar'}</div>
+            </div>
+            <div>
+              <div className="text-slate-500">Partikel</div>
+              <div className="text-emerald-200 font-bold">{particleLabel}</div>
+            </div>
           </div>
         </div>
 

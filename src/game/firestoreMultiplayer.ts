@@ -1,4 +1,5 @@
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -6,6 +7,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   runTransaction,
   serverTimestamp,
@@ -96,6 +98,20 @@ export interface FirestoreMultiplayerCallbacks {
   onDropRemoved: (dropId: string) => void;
   onPickupOk: (drop: NetDropItem) => void;
   onPickupDenied: (dropId: string) => void;
+  onChatMessage?: (message: RoomChatMessage) => void;
+}
+
+export interface RoomChatMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  skinColor: string;
+  text: string;
+  createdAtMs: number;
+}
+
+export function sanitizeChatText(raw: string): string {
+  return raw.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 160);
 }
 
 export interface MovePayload {
@@ -848,6 +864,54 @@ export class FirestoreMultiplayerClient {
         },
       ),
     );
+
+    // 6. Room chat messages listener (bounded recent history)
+    const msgPath = `rooms/${roomCode}/messages`;
+    this.unsubs.push(
+      onSnapshot(
+        query(collection(db, msgPath), orderBy('createdAt', 'desc'), limit(40)),
+        (snap) => {
+          if (!this.callbacks.onChatMessage) return;
+          for (const change of snap.docChanges()) {
+            if (change.type !== 'added') continue;
+            const d = change.doc.data();
+            const text = sanitizeChatText(String(d.text ?? ''));
+            if (!text) continue;
+            this.callbacks.onChatMessage({
+              id: change.doc.id,
+              senderUid: String(d.senderUid ?? ''),
+              senderName: sanitizePlayerName(String(d.senderName ?? 'Pemain')),
+              skinColor: sanitizeSkinColor(String(d.skinColor ?? '#22c55e')),
+              text,
+              createdAtMs: toMs(d.createdAt) || Date.now(),
+            });
+          }
+        },
+        (error) => {
+          this.handleListenerError(error, OperationType.LIST, msgPath);
+        },
+      ),
+    );
+  }
+
+  public async sendChatMessage(rawText: string, senderName: string, skinColor: string): Promise<boolean> {
+    if (!this.roomCode || !this.youId) return false;
+    const text = sanitizeChatText(rawText);
+    if (!text) return false;
+    const path = `rooms/${this.roomCode}/messages`;
+    try {
+      await addDoc(collection(db, path), {
+        senderUid: this.youId,
+        senderName: sanitizePlayerName(senderName),
+        skinColor: sanitizeSkinColor(skinColor),
+        text,
+        createdAt: serverTimestamp(),
+      });
+      return true;
+    } catch (err) {
+      console.warn('Gagal mengirim pesan chat:', err);
+      return false;
+    }
   }
 
   private handleListenerError(error: unknown, op: OperationType, path: string) {

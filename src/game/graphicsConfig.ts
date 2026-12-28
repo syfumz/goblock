@@ -70,6 +70,35 @@ export function getParticleBurstCount(base: number, particleQuality: 'low' | 'me
   return base;
 }
 
+export function getPixelRatioCap(
+  quality: GraphicsQuality,
+  isTouch: boolean,
+  isSoftwareGl: boolean,
+): number {
+  if (isSoftwareGl) return 1;
+  switch (quality) {
+    case 'low':
+      return 1;
+    case 'medium':
+      return isTouch ? 1.25 : 1.5;
+    case 'high':
+      return isTouch ? 1.5 : 1.75;
+    case 'ultra':
+      return isTouch ? 1.75 : 2;
+  }
+}
+
+export function getAmbientDustCount(particleQuality: 'low' | 'medium' | 'high'): number {
+  if (particleQuality === 'low') return 0;
+  if (particleQuality === 'medium') return 36;
+  return 72;
+}
+
+export function getCloudClusterDetail(quality: GraphicsQuality): 'off' | 'simple' | 'rich' {
+  if (quality === 'low') return 'simple';
+  return 'rich';
+}
+
 export function getWaterColorForDepth(depthBelowSurface: number): [number, number, number] {
   // Brighter turquoise near shore, deeper classic blue in ocean trenches
   if (depthBelowSurface <= 1) return [0.76, 0.96, 1.0];

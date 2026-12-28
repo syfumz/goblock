@@ -171,6 +171,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRoomMessage(data) {
+      return data.keys().hasAll(['senderUid', 'senderName', 'skinColor', 'text', 'createdAt'])
+        && data.keys().hasOnly(['senderUid', 'senderName', 'skinColor', 'text', 'createdAt'])
+        && isValidId(data.senderUid) && data.senderUid == request.auth.uid
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 18
+        && isValidHexColor(data.skinColor)
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
     // ===== Startup Connection Test =====
     match /test/connection {
       allow get: if isVerifiedUser();
@@ -449,6 +459,20 @@ service cloud.firestore {
           && isValidDropId(dropId)
           && existing().claimedBy != null
           && existing().claimedBy == request.auth.uid;
+      }
+
+      // ===== Subcollection: Room Chat Messages (Immutable) =====
+      match /messages/{messageId} {
+        allow get: if isRoomMember(roomId) && isValidId(messageId);
+        allow list: if isRoomMember(roomId);
+
+        allow create: if isRoomMember(roomId)
+          && isValidId(messageId)
+          && isValidRoomMessage(incoming())
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if false;
       }
     }
   }

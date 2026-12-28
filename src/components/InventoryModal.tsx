@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { BookOpen, Flame, X } from 'lucide-react';
+import { BookOpen, Flame, Scissors, Search, X } from 'lucide-react';
 import { HOTBAR_SIZE, INVENTORY_SIZE } from '../game/blocks';
 import {
   autoFillRecipeToGrid,
@@ -8,12 +8,25 @@ import {
   consumeCraftingGrid,
   CRAFTING_RECIPES,
   CraftingRecipe,
+  filterCraftingRecipes,
   getCraftingOutputSlot,
+  getRecipeIngredients,
   matchCraftingRecipe,
+  RecipeCategory,
+  splitStackCounts,
 } from '../game/crafting';
 import { ALL_CREATIVE_ITEMS, getItemDef, getMaxStackSize } from '../game/items';
 import { ActiveStation, FurnaceState, GameMode, InventorySlot } from '../game/types';
 import { decodeSlotAddr, ItemSlot, SlotAddress } from './ItemSlot';
+
+const RECIPE_CATEGORIES: { id: RecipeCategory; label: string }[] = [
+  { id: 'all', label: 'Semua' },
+  { id: 'tools', label: 'Alat' },
+  { id: 'building', label: 'Bangunan' },
+  { id: 'station', label: 'Stasiun' },
+  { id: 'food', label: 'Pangan' },
+  { id: 'misc', label: 'Lainnya' },
+];
 
 interface InventoryModalProps {
   inventory: (InventorySlot | null)[];
@@ -95,6 +108,10 @@ export function InventoryModal({
   const [dragFrom, setDragFrom] = useState<SlotAddress | null>(null);
   const [hoveredName, setHoveredName] = useState<string>('');
   const [showRecipes, setShowRecipes] = useState<boolean>(isCraftingTable);
+  const [recipeCategory, setRecipeCategory] = useState<RecipeCategory>('all');
+  const [recipeSearch, setRecipeSearch] = useState<string>('');
+  const [previewRecipeId, setPreviewRecipeId] = useState<string | null>(null);
+  const [craftFlash, setCraftFlash] = useState<boolean>(false);
 
   const craftOutput = useMemo(
     () => getCraftingOutputSlot(craftGrid, gridSize),
@@ -109,6 +126,29 @@ export function InventoryModal({
     () => CRAFTING_RECIPES.filter((r) => canFitRecipeInGrid(r, gridSize)),
     [gridSize],
   );
+
+  const filteredRecipes = useMemo(
+    () => filterCraftingRecipes(availableRecipes, recipeCategory, recipeSearch),
+    [availableRecipes, recipeCategory, recipeSearch],
+  );
+
+  const previewRecipe = useMemo(() => {
+    if (previewRecipeId) {
+      return availableRecipes.find((r) => r.id === previewRecipeId) ?? null;
+    }
+    return matchedRecipe ?? filteredRecipes[0] ?? null;
+  }, [previewRecipeId, availableRecipes, matchedRecipe, filteredRecipes]);
+
+  const inventoryCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const s of inventory) {
+      if (s && s.count > 0) counts.set(s.blockId, (counts.get(s.blockId) ?? 0) + s.count);
+    }
+    for (const s of craftGrid) {
+      if (s && s.count > 0) counts.set(s.blockId, (counts.get(s.blockId) ?? 0) + s.count);
+    }
+    return counts;
+  }, [inventory, craftGrid]);
 
   const getSlotByAddr = (addr: SlotAddress): InventorySlot | null => {
     if (addr.area === 'inv') return inventory[addr.index] ?? null;
@@ -273,14 +313,63 @@ export function InventoryModal({
     onCraftFromGrid(craftGrid, gridSize);
     setCraftGrid(nextCraft);
     setPicked(null);
+    setCraftFlash(false);
+    window.requestAnimationFrame(() => setCraftFlash(true));
+    window.setTimeout(() => setCraftFlash(false), 350);
   };
 
   const handleRecipeClick = (recipe: CraftingRecipe) => {
+    setPreviewRecipeId(recipe.id);
     const filled = autoFillRecipeToGrid(recipe, inventory, craftGrid, gridSize);
     if (!filled) return;
     onUpdateInventory(filled.inventory);
     setCraftGrid(filled.grid);
     setPicked(null);
+  };
+
+  // Splits half of a stack into the first empty slot in the same area (or inventory fallback)
+  const handleSplitSlot = (addr: SlotAddress) => {
+    const src = getSlotByAddr(addr);
+    if (!src || src.count <= 1 || src.durability) return;
+    const { keep, split } = splitStackCounts(src.count);
+    if (split <= 0) return;
+
+    if (addr.area === 'inv') {
+      const emptyIdx = inventory.findIndex((s) => !s);
+      if (emptyIdx < 0) {
+        setHoveredName('Tas penuh — tidak ada slot kosong untuk membagi tumpukan');
+        return;
+      }
+      const next = cloneSlots(inventory);
+      next[addr.index] = { ...src, count: keep };
+      next[emptyIdx] = { ...src, count: split };
+      onUpdateInventory(next);
+      setPicked({ area: 'inv', index: emptyIdx });
+      return;
+    }
+
+    if (addr.area === 'craft') {
+      const emptyIdx = craftGrid.findIndex((s) => !s);
+      if (emptyIdx >= 0) {
+        const nextCraft = cloneSlots(craftGrid);
+        nextCraft[addr.index] = { ...src, count: keep };
+        nextCraft[emptyIdx] = { ...src, count: split };
+        setCraftGrid(nextCraft);
+        setPicked({ area: 'craft', index: emptyIdx });
+      }
+      return;
+    }
+
+    if (addr.area === 'chest' && chestSlots) {
+      const emptyIdx = chestSlots.findIndex((s) => !s);
+      if (emptyIdx >= 0) {
+        const nextChest = cloneSlots(chestSlots);
+        nextChest[addr.index] = { ...src, count: keep };
+        nextChest[emptyIdx] = { ...src, count: split };
+        onChestUpdate(nextChest, inventory);
+        setPicked({ area: 'chest', index: emptyIdx });
+      }
+    }
   };
 
   const handleDropSlot = (target: SlotAddress, raw: string) => {
@@ -290,6 +379,14 @@ export function InventoryModal({
     performTransfer(decoded, target);
     setPicked(null);
   };
+
+  const pickedSlotData = picked ? getSlotByAddr(picked) : null;
+  const canSplitPicked =
+    !!picked &&
+    !!pickedSlotData &&
+    pickedSlotData.count > 1 &&
+    !pickedSlotData.durability &&
+    (picked.area === 'inv' || picked.area === 'craft' || picked.area === 'chest');
 
   const burnRatio =
     furnaceState && furnaceState.burnTotal > 0
@@ -328,10 +425,21 @@ export function InventoryModal({
             <p className="text-[11px] sm:text-xs text-slate-300">
               {picked
                 ? `Memindahkan ${getItemDef(getSlotByAddr(picked)?.blockId ?? 0).name} — ketuk slot tujuan`
-                : hoveredName || 'Seret (PC) atau ketuk (HP) item untuk memindahkan antar slot'}
+                : hoveredName || 'Seret (PC) atau ketuk (HP) item untuk memindahkan'}
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canSplitPicked && picked && (
+              <button
+                type="button"
+                onClick={() => handleSplitSlot(picked)}
+                title="Bagi setengah tumpukan ke slot kosong"
+                className="h-9 px-2.5 flex items-center gap-1 text-xs font-semibold bg-amber-600/80 hover:bg-amber-500 border-2 border-amber-300/80 text-white cursor-pointer"
+              >
+                <Scissors className="w-3.5 h-3.5" />
+                <span>Bagi ½</span>
+              </button>
+            )}
             {!isFurnace && !isChest && (
               <button
                 type="button"
@@ -450,6 +558,7 @@ export function InventoryModal({
                   address={{ area: 'chest', index: idx }}
                   selected={picked?.area === 'chest' && picked.index === idx}
                   onClickSlot={handleSlotClick}
+                  onContextMenuSlot={handleSplitSlot}
                   onDragStartSlot={setDragFrom}
                   onDropSlot={handleDropSlot}
                   onHoverSlot={setHoveredName}
@@ -476,6 +585,7 @@ export function InventoryModal({
                     address={{ area: 'craft', index: idx }}
                     selected={picked?.area === 'craft' && picked.index === idx}
                     onClickSlot={handleSlotClick}
+                    onContextMenuSlot={handleSplitSlot}
                     onDragStartSlot={setDragFrom}
                     onDropSlot={handleDropSlot}
                     onHoverSlot={setHoveredName}
@@ -493,6 +603,7 @@ export function InventoryModal({
                   mode={mode}
                   address={{ area: 'furnace_output', index: 99 }}
                   readOnlyOutput
+                  flash={craftFlash}
                   sizeClass="w-12 h-12 sm:w-14 sm:h-14"
                   hintLabel={matchedRecipe ? `Klik untuk membuat ${matchedRecipe.label}` : 'Susun resep'}
                   onClickSlot={handleCraftOutputClick}
@@ -501,33 +612,76 @@ export function InventoryModal({
               </div>
             </div>
 
-            {/* Recipe Book (Quick-fill directly into grid) */}
+            {/* Upgraded Recipe Book: search, categories, grid & ingredient availability preview */}
             {showRecipes && (
-              <div className="w-full md:w-[270px] max-h-[168px] md:max-h-[190px] overflow-y-auto p-2 bg-slate-950/55 border border-white/10 flex flex-col gap-1">
-                <span className="text-[10px] font-semibold text-emerald-300 uppercase tracking-wide px-1">
-                  Buku Resep ({availableRecipes.length})
-                </span>
-                <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-4 gap-1">
-                  {availableRecipes.map((r) => {
+              <div className="w-full md:w-[300px] p-2 bg-slate-950/60 border border-white/10 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[10px] font-semibold text-emerald-300 uppercase tracking-wide">
+                    Buku Resep ({filteredRecipes.length})
+                  </span>
+                </div>
+
+                {/* Search Input */}
+                <label className="relative flex items-center">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={recipeSearch}
+                    onChange={(e) => setRecipeSearch(e.target.value)}
+                    placeholder="Cari resep..."
+                    aria-label="Cari resep crafting"
+                    className="w-full h-7 pl-7 pr-2 bg-slate-900/90 border border-white/15 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                  />
+                </label>
+
+                {/* Category Tabs */}
+                <div className="flex flex-wrap gap-1">
+                  {RECIPE_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setRecipeCategory(cat.id)}
+                      className={`px-1.5 py-0.5 text-[10px] font-semibold border cursor-pointer ${
+                        recipeCategory === cat.id
+                          ? 'bg-emerald-700 border-emerald-400 text-white'
+                          : 'bg-slate-900/70 border-slate-700/70 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Recipe Icon Grid */}
+                <div className="max-h-[120px] md:max-h-[130px] overflow-y-auto grid grid-cols-5 sm:grid-cols-7 md:grid-cols-5 gap-1 pr-0.5">
+                  {filteredRecipes.map((r) => {
                     const craftable = canPlayerCraftRecipe(r, inventory, gridSize);
+                    const isPreview = previewRecipe?.id === r.id;
                     return (
                       <button
                         key={r.id}
                         type="button"
                         onClick={() => handleRecipeClick(r)}
-                        disabled={!craftable}
+                        onMouseEnter={() => {
+                          setPreviewRecipeId(r.id);
+                          setHoveredName(`${r.label} (×${r.outputCount})`);
+                        }}
                         title={craftable ? `Buat ${r.label} (×${r.outputCount})` : `${r.label} — bahan kurang`}
                         aria-label={`Resep ${r.label}`}
-                        className={`relative h-10 flex items-center justify-center border ${
+                        className={`relative h-9 flex items-center justify-center border cursor-pointer ${
+                          isPreview
+                            ? 'ring-1 ring-amber-300 '
+                            : ''
+                        }${
                           craftable
-                            ? 'bg-emerald-900/50 border-emerald-400/70 cursor-pointer hover:bg-emerald-800/70'
-                            : 'bg-slate-900/40 border-slate-700/60 opacity-45 cursor-not-allowed'
+                            ? 'bg-emerald-900/55 border-emerald-400/75 hover:bg-emerald-800/75'
+                            : 'bg-slate-900/45 border-slate-700/60 opacity-60 hover:opacity-90'
                         }`}
                       >
                         <img
                           src={icons[r.outputId]}
                           alt=""
-                          className="w-7 h-7 pixelated pointer-events-none"
+                          className="w-6 h-6 pixelated pointer-events-none"
                           draggable={false}
                         />
                         {r.outputCount > 1 && (
@@ -538,7 +692,44 @@ export function InventoryModal({
                       </button>
                     );
                   })}
+                  {filteredRecipes.length === 0 && (
+                    <div className="col-span-full py-3 text-center text-[11px] text-slate-400">
+                      Tidak ada resep yang cocok
+                    </div>
+                  )}
                 </div>
+
+                {/* Ingredient Availability Strip */}
+                {previewRecipe && (
+                  <div className="pt-1.5 border-t border-white/10 flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-amber-200 truncate">{previewRecipe.label}</span>
+                      <span className="font-mono text-slate-400">×{previewRecipe.outputCount}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Array.from(getRecipeIngredients(previewRecipe).entries()).map(([ingId, reqCount]) => {
+                        const have = inventoryCounts.get(ingId) ?? 0;
+                        const ok = have >= reqCount;
+                        return (
+                          <div
+                            key={ingId}
+                            title={`${getItemDef(ingId).name}: ${have}/${reqCount}`}
+                            className={`flex items-center gap-1 px-1 py-0.5 border text-[10px] font-mono ${
+                              ok
+                                ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-300'
+                                : 'bg-rose-950/50 border-rose-500/50 text-rose-300'
+                            }`}
+                          >
+                            {icons[ingId] && (
+                              <img src={icons[ingId]} alt="" className="w-4 h-4 pixelated pointer-events-none" draggable={false} />
+                            )}
+                            <span>{have}/{reqCount}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -594,6 +785,7 @@ export function InventoryModal({
                   address={{ area: 'inv', index: idx }}
                   selected={picked?.area === 'inv' && picked.index === idx}
                   onClickSlot={handleSlotClick}
+                  onContextMenuSlot={handleSplitSlot}
                   onDragStartSlot={setDragFrom}
                   onDropSlot={handleDropSlot}
                   onHoverSlot={setHoveredName}
@@ -621,6 +813,7 @@ export function InventoryModal({
                   selected={picked?.area === 'inv' && picked.index === idx}
                   dragOver={idx === selectedSlot && picked === null}
                   onClickSlot={handleSlotClick}
+                  onContextMenuSlot={handleSplitSlot}
                   onDragStartSlot={setDragFrom}
                   onDropSlot={handleDropSlot}
                   onHoverSlot={setHoveredName}

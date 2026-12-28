@@ -10,6 +10,7 @@ export interface PlayerRig {
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   heldBlock: THREE.Mesh;
+  heldItemSlot: THREE.Group;
 }
 
 // Shared lightweight box geometry cache for mob parts (better Android memory & draw speed)
@@ -32,26 +33,40 @@ const _shadowDiscMat = new THREE.MeshBasicMaterial({
   depthWrite: false,
 });
 
-// Composite multi-part voxel player model
+// Composite multi-part voxel player model with classic layered details
 export function createPlayerRig(): PlayerRig {
   const group = new THREE.Group();
 
   const skinMat = new THREE.MeshStandardMaterial({ color: 0xe3b18a, roughness: 0.85, metalness: 0.0 });
+  const skinShadeMat = new THREE.MeshStandardMaterial({ color: 0xd19c74, roughness: 0.88, metalness: 0.0 });
   const hairMat = new THREE.MeshStandardMaterial({ color: 0x3b281c, roughness: 0.92, metalness: 0.0 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: 0x2d8a9e, roughness: 0.8, metalness: 0.05 });
+  const hairHiMat = new THREE.MeshStandardMaterial({ color: 0x523927, roughness: 0.9, metalness: 0.0 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: 0x2d8a9e, roughness: 0.78, metalness: 0.05 });
+  const cuffMat = new THREE.MeshStandardMaterial({ color: 0x226d7d, roughness: 0.82, metalness: 0.05 });
   const pantsMat = new THREE.MeshStandardMaterial({ color: 0x34497a, roughness: 0.85, metalness: 0.0 });
   const shoeMat = new THREE.MeshStandardMaterial({ color: 0x26262a, roughness: 0.6, metalness: 0.15 });
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.25, metalness: 0.1 });
-  const beltMat = new THREE.MeshStandardMaterial({ color: 0xd9a441, roughness: 0.35, metalness: 0.6 });
+  const soleMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.8, metalness: 0.05 });
+  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.0 });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.25, metalness: 0.1 });
+  const beltMat = new THREE.MeshStandardMaterial({ color: 0x4a311e, roughness: 0.85, metalness: 0.05 });
+  const buckleMat = new THREE.MeshStandardMaterial({ color: 0xf0b949, roughness: 0.3, metalness: 0.7 });
 
   const torso = new THREE.Mesh(boxGeo(0.5, 0.7, 0.26), shirtMat);
   torso.position.y = 1.07;
   torso.castShadow = true;
   group.add(torso);
 
+  // Subtle jacket collar
+  const collar = new THREE.Mesh(boxGeo(0.32, 0.07, 0.28), cuffMat);
+  collar.position.set(0, 1.39, 0);
+  group.add(collar);
+
+  // Leather belt + metallic buckle
   const belt = new THREE.Mesh(boxGeo(0.52, 0.08, 0.28), beltMat);
   belt.position.y = 0.76;
-  group.add(belt);
+  const buckle = new THREE.Mesh(boxGeo(0.12, 0.08, 0.04), buckleMat);
+  buckle.position.set(0, 0.76, 0.14);
+  group.add(belt, buckle);
 
   const head = new THREE.Group();
   head.position.set(0, 1.42, 0);
@@ -60,31 +75,46 @@ export function createPlayerRig(): PlayerRig {
   skull.castShadow = true;
   head.add(skull);
 
-  const hair = new THREE.Mesh(boxGeo(0.46, 0.14, 0.46), hairMat);
+  const nose = new THREE.Mesh(boxGeo(0.08, 0.06, 0.04), skinShadeMat);
+  nose.position.set(0, 0.18, 0.22);
+  head.add(nose);
+
+  const hair = new THREE.Mesh(boxGeo(0.47, 0.14, 0.47), hairMat);
   hair.position.y = 0.4;
-  head.add(hair);
+  const hairBang = new THREE.Mesh(boxGeo(0.46, 0.08, 0.12), hairHiMat);
+  hairBang.position.set(0, 0.35, 0.19);
+  const hairBack = new THREE.Mesh(boxGeo(0.47, 0.26, 0.12), hairMat);
+  hairBack.position.set(0, 0.26, -0.19);
+  const sideL = new THREE.Mesh(boxGeo(0.06, 0.16, 0.24), hairMat);
+  sideL.position.set(-0.21, 0.3, -0.06);
+  const sideR = new THREE.Mesh(boxGeo(0.06, 0.16, 0.24), hairMat);
+  sideR.position.set(0.21, 0.3, -0.06);
+  head.add(hair, hairBang, hairBack, sideL, sideR);
 
-  const hairBack = new THREE.Mesh(boxGeo(0.46, 0.22, 0.12), hairMat);
-  hairBack.position.set(0, 0.28, -0.18);
-  head.add(hairBack);
-
-  const eyeL = new THREE.Mesh(boxGeo(0.08, 0.06, 0.04), eyeMat);
-  eyeL.position.set(-0.1, 0.23, 0.22);
-  const eyeR = new THREE.Mesh(boxGeo(0.08, 0.06, 0.04), eyeMat);
-  eyeR.position.set(0.1, 0.23, 0.22);
-  head.add(eyeL, eyeR);
+  // Expressive voxel eyes (sclera + iris)
+  const eyeWhiteL = new THREE.Mesh(boxGeo(0.11, 0.06, 0.03), eyeWhiteMat);
+  eyeWhiteL.position.set(-0.1, 0.23, 0.218);
+  const eyeWhiteR = new THREE.Mesh(boxGeo(0.11, 0.06, 0.03), eyeWhiteMat);
+  eyeWhiteR.position.set(0.1, 0.23, 0.218);
+  const eyeL = new THREE.Mesh(boxGeo(0.06, 0.06, 0.04), eyeMat);
+  eyeL.position.set(-0.085, 0.23, 0.22);
+  const eyeR = new THREE.Mesh(boxGeo(0.06, 0.06, 0.04), eyeMat);
+  eyeR.position.set(0.085, 0.23, 0.22);
+  head.add(eyeWhiteL, eyeWhiteR, eyeL, eyeR);
   group.add(head);
 
   const makeArm = (x: number) => {
     const arm = new THREE.Group();
     arm.position.set(x, 1.38, 0);
-    const sleeve = new THREE.Mesh(boxGeo(0.18, 0.28, 0.2), shirtMat);
-    sleeve.position.y = -0.14;
+    const sleeve = new THREE.Mesh(boxGeo(0.19, 0.25, 0.21), shirtMat);
+    sleeve.position.y = -0.125;
+    const cuff = new THREE.Mesh(boxGeo(0.2, 0.05, 0.22), cuffMat);
+    cuff.position.y = -0.25;
     const forearm = new THREE.Mesh(boxGeo(0.17, 0.36, 0.19), skinMat);
     forearm.position.y = -0.44;
     sleeve.castShadow = true;
     forearm.castShadow = true;
-    arm.add(sleeve, forearm);
+    arm.add(sleeve, cuff, forearm);
     return arm;
   };
   const leftArm = makeArm(-0.34);
@@ -97,6 +127,11 @@ export function createPlayerRig(): PlayerRig {
   heldBlock.position.set(0, -0.58, 0.14);
   heldBlock.visible = false;
   rightArm.add(heldBlock);
+
+  const heldItemSlot = new THREE.Group();
+  heldItemSlot.position.set(0, -0.56, 0.16);
+  rightArm.add(heldItemSlot);
+
   group.add(leftArm, rightArm);
 
   const makeLeg = (x: number) => {
@@ -104,18 +139,20 @@ export function createPlayerRig(): PlayerRig {
     leg.position.set(x, 0.72, 0);
     const thigh = new THREE.Mesh(boxGeo(0.21, 0.56, 0.22), pantsMat);
     thigh.position.y = -0.28;
-    const shoe = new THREE.Mesh(boxGeo(0.22, 0.16, 0.26), shoeMat);
-    shoe.position.set(0, -0.64, 0.02);
+    const shoe = new THREE.Mesh(boxGeo(0.22, 0.12, 0.26), shoeMat);
+    shoe.position.set(0, -0.62, 0.02);
+    const sole = new THREE.Mesh(boxGeo(0.23, 0.04, 0.27), soleMat);
+    sole.position.set(0, -0.7, 0.02);
     thigh.castShadow = true;
     shoe.castShadow = true;
-    leg.add(thigh, shoe);
+    leg.add(thigh, shoe, sole);
     return leg;
   };
   const leftLeg = makeLeg(-0.13);
   const rightLeg = makeLeg(0.13);
   group.add(leftLeg, rightLeg);
 
-  return { group, head, leftArm, rightArm, leftLeg, rightLeg, heldBlock };
+  return { group, head, leftArm, rightArm, leftLeg, rightLeg, heldBlock, heldItemSlot };
 }
 
 export interface MobRig {
@@ -904,6 +941,7 @@ export interface RemotePlayerRig {
   nameSprite: THREE.Sprite;
   shirtMat: THREE.MeshStandardMaterial;
   heldMesh: THREE.Mesh;
+  heldItemSlot: THREE.Group;
   nameTex: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -947,29 +985,45 @@ export function createRemotePlayerRig(name: string, skinColor: string): RemotePl
   };
 
   const skinMat = trackMat({ color: 0xe6b893, roughness: 0.8 });
+  const skinShadeMat = trackMat({ color: 0xcf9b72, roughness: 0.86 });
   const hairMat = trackMat({ color: 0x3f2a1d, roughness: 0.9 });
   const shirtMat = trackMat({ color: skinColor || '#22c55e', roughness: 0.78 });
+  const beltMat = trackMat({ color: 0x3b2a1c, roughness: 0.85 });
+  const buckleMat = trackMat({ color: 0xf0b949, roughness: 0.35, metalness: 0.65 });
   const pantsMat = trackMat({ color: 0x26466d, roughness: 0.85 });
   const shoeMat = trackMat({ color: 0x334155, roughness: 0.9 });
+  const eyeWhiteMat = trackMat({ color: 0xf8fafc, roughness: 0.3 });
   const eyeMat = trackMat({ color: 0x0f172a, roughness: 0.4 });
 
   const torso = new THREE.Mesh(boxGeo(0.5, 0.68, 0.26), shirtMat);
   torso.position.y = 1.06;
   torso.castShadow = true;
-  group.add(torso);
+  const belt = new THREE.Mesh(boxGeo(0.52, 0.08, 0.28), beltMat);
+  belt.position.y = 0.76;
+  const buckle = new THREE.Mesh(boxGeo(0.11, 0.08, 0.04), buckleMat);
+  buckle.position.set(0, 0.76, 0.14);
+  group.add(torso, belt, buckle);
 
   const head = new THREE.Group();
   head.position.set(0, 1.4, 0);
   const skull = new THREE.Mesh(boxGeo(0.46, 0.46, 0.46), skinMat);
   skull.position.y = 0.23;
   skull.castShadow = true;
+  const nose = new THREE.Mesh(boxGeo(0.08, 0.06, 0.04), skinShadeMat);
+  nose.position.set(0, 0.18, 0.23);
   const hairTop = new THREE.Mesh(boxGeo(0.49, 0.14, 0.49), hairMat);
   hairTop.position.y = 0.41;
-  const eyeL = new THREE.Mesh(boxGeo(0.08, 0.06, 0.04), eyeMat);
-  eyeL.position.set(-0.1, 0.24, 0.22);
-  const eyeR = new THREE.Mesh(boxGeo(0.08, 0.06, 0.04), eyeMat);
-  eyeR.position.set(0.1, 0.24, 0.22);
-  head.add(skull, hairTop, eyeL, eyeR);
+  const hairBack = new THREE.Mesh(boxGeo(0.49, 0.24, 0.12), hairMat);
+  hairBack.position.set(0, 0.28, -0.19);
+  const eyeWhiteL = new THREE.Mesh(boxGeo(0.11, 0.06, 0.03), eyeWhiteMat);
+  eyeWhiteL.position.set(-0.1, 0.24, 0.228);
+  const eyeWhiteR = new THREE.Mesh(boxGeo(0.11, 0.06, 0.03), eyeWhiteMat);
+  eyeWhiteR.position.set(0.1, 0.24, 0.228);
+  const eyeL = new THREE.Mesh(boxGeo(0.06, 0.06, 0.04), eyeMat);
+  eyeL.position.set(-0.085, 0.24, 0.23);
+  const eyeR = new THREE.Mesh(boxGeo(0.06, 0.06, 0.04), eyeMat);
+  eyeR.position.set(0.085, 0.24, 0.23);
+  head.add(skull, nose, hairTop, hairBack, eyeWhiteL, eyeWhiteR, eyeL, eyeR);
   group.add(head);
 
   const makeArm = (x: number, withHeld: boolean) => {
@@ -982,14 +1036,17 @@ export function createRemotePlayerRig(name: string, skinColor: string): RemotePl
     fore.castShadow = true;
     arm.add(sleeve, fore);
     let held: THREE.Mesh | null = null;
+    let slot: THREE.Group | null = null;
     if (withHeld) {
       const heldMat = trackMat({ color: 0x94a3b8, roughness: 0.7 });
       held = new THREE.Mesh(boxGeo(0.22, 0.22, 0.22), heldMat);
       held.position.set(0, -0.52, 0.18);
       held.visible = false;
-      arm.add(held);
+      slot = new THREE.Group();
+      slot.position.set(0, -0.54, 0.16);
+      arm.add(held, slot);
     }
-    return { arm, held };
+    return { arm, held, slot };
   };
   const left = makeArm(-0.35, false);
   const right = makeArm(0.35, true);
@@ -1040,6 +1097,7 @@ export function createRemotePlayerRig(name: string, skinColor: string): RemotePl
     nameSprite,
     shirtMat,
     heldMesh: right.held!,
+    heldItemSlot: right.slot!,
     nameTex,
     dispose: () => {
       for (const d of disposables) {

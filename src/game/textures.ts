@@ -50,6 +50,7 @@ export interface VoxelTextureAtlas {
   texture: THREE.CanvasTexture;
   canvas: HTMLCanvasElement;
   iconDataUrls: Record<number, string>;
+  itemPixelCanvases: Record<number, HTMLCanvasElement>;
   dispose: () => void;
 }
 
@@ -61,47 +62,56 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
   ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, ATLAS_SIZE, ATLAS_SIZE);
 
-  // GRASS TOP
+  // GRASS TOP (classic lush voxel turf with subtle blades & wildflowers shadow flecks)
   {
     const [tx, ty] = tileCoords(TEX.GRASS_TOP);
-    drawNoiseTile(ctx, tx, ty, ['#5ca632', '#64b239', '#52992c', '#71bc44', '#4d8f28'], 11);
+    drawNoiseTile(ctx, tx, ty, ['#5ca632', '#64b239', '#52992c', '#71bc44', '#4d8f28', '#79c64b'], 11);
+    const rand = seededRand(12);
+    for (let i = 0; i < 14; i++) {
+      const gx = Math.floor(rand() * 16);
+      const gy = Math.floor(rand() * 15);
+      setPx(ctx, tx, ty, gx, gy, '#88d357');
+      setPx(ctx, tx, ty, gx, gy + 1, '#448224');
+    }
   }
 
-  // DIRT
+  // DIRT (rich warm soil with tiny pebbles)
   {
     const [tx, ty] = tileCoords(TEX.DIRT);
     drawNoiseTile(ctx, tx, ty, ['#876042', '#7a5539', '#946b4c', '#6e4c32', '#9c7352'], 22);
     const rand = seededRand(23);
-    for (let i = 0; i < 12; i++) {
-      setPx(ctx, tx, ty, Math.floor(rand() * 16), Math.floor(rand() * 16), '#62412b');
+    for (let i = 0; i < 14; i++) {
+      setPx(ctx, tx, ty, Math.floor(rand() * 16), Math.floor(rand() * 16), i % 3 === 0 ? '#a98261' : '#5e3d28');
     }
   }
 
-  // GRASS SIDE
+  // GRASS SIDE (lush overhanging blades with depth drop shadow)
   {
     const [tx, ty] = tileCoords(TEX.GRASS_SIDE);
     drawNoiseTile(ctx, tx, ty, ['#876042', '#7a5539', '#946b4c', '#6e4c32'], 33);
     const rand = seededRand(34);
     for (let x = 0; x < 16; x++) {
-      const overhang = 2 + Math.floor(rand() * 3);
+      const overhang = 2 + Math.floor(rand() * 4);
       for (let y = 0; y < overhang; y++) {
-        const g = y === 0 ? '#72bd45' : y === overhang - 1 ? '#4a8a26' : '#5ca632';
+        const g = y === 0 ? '#7fd04e' : y === overhang - 1 ? '#448224' : y === 1 ? '#64b239' : '#549c2e';
         setPx(ctx, tx, ty, x, y, g);
       }
-      setPx(ctx, tx, ty, x, overhang, 'rgba(0,0,0,0.2)');
+      if (overhang < 16) setPx(ctx, tx, ty, x, overhang, 'rgba(0,0,0,0.28)');
+      if (rand() > 0.72) setPx(ctx, tx, ty, x, Math.min(15, overhang + 2), '#62412b');
     }
   }
 
-  // STONE
+  // STONE (subtle strata seams & micro highlights)
   {
     const [tx, ty] = tileCoords(TEX.STONE);
-    drawNoiseTile(ctx, tx, ty, ['#82868c', '#787c82', '#8c9096', '#6f7378'], 44);
+    drawNoiseTile(ctx, tx, ty, ['#82868c', '#787c82', '#8c9096', '#6f7378', '#93979d'], 44);
     const rand = seededRand(45);
-    for (let i = 0; i < 6; i++) {
-      const sx = Math.floor(rand() * 12);
-      const sy = Math.floor(rand() * 15);
+    for (let i = 0; i < 7; i++) {
+      const sx = Math.floor(rand() * 11);
+      const sy = Math.floor(rand() * 14);
       for (let k = 0; k < 4; k++) {
-        setPx(ctx, tx, ty, sx + k, sy, '#63676d');
+        setPx(ctx, tx, ty, sx + k, sy, '#5d6168');
+        if (sy > 0 && k < 3) setPx(ctx, tx, ty, sx + k, sy - 1, '#9fa3a9');
       }
     }
   }
@@ -198,49 +208,61 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
     setPx(ctx, tx, ty, 12, 10, '#eefaff');
   }
 
-  // WATER
+  // WATER (classic sparkling turquoise caustics)
   {
     const [tx, ty] = tileCoords(TEX.WATER);
-    drawNoiseTile(ctx, tx, ty, ['#2874cc', '#2e80de', '#368ce8', '#2265b8'], 111, 0.92);
-    for (let i = 0; i < 6; i++) {
-      ctx.fillStyle = 'rgba(170, 224, 255, 0.45)';
+    drawNoiseTile(ctx, tx, ty, ['#2571c9', '#2e80de', '#3b95ee', '#1f62b5', '#429ef5'], 111, 0.92);
+    for (let i = 0; i < 8; i++) {
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(205, 240, 255, 0.58)' : 'rgba(130, 206, 255, 0.4)';
       ctx.fillRect(tx * 16 + ((i * 5) % 13), ty * 16 + ((i * 3) % 14), 3, 1);
     }
+    setPx(ctx, tx, ty, 3, 5, 'rgba(255,255,255,0.65)');
+    setPx(ctx, tx, ty, 11, 10, 'rgba(255,255,255,0.62)');
   }
 
-  // ORE helper
-  const drawOre = (tileIndex: number, flecks: string[], seed: number) => {
+  // ORE helper (beveled metallic/crystal flecks framed in carved dark stone)
+  const drawOre = (tileIndex: number, flecks: string[], glint: string, seed: number) => {
     const [tx, ty] = tileCoords(tileIndex);
     drawNoiseTile(ctx, tx, ty, ['#82868c', '#787c82', '#8c9096', '#6f7378'], seed);
-    const spots = [
-      [3, 3], [4, 3], [3, 4],
-      [10, 2], [11, 3], [11, 2],
-      [7, 7], [8, 7], [8, 8],
-      [3, 11], [4, 11], [4, 12],
-      [11, 11], [12, 12], [12, 11],
+    const clusters: [number, number][][] = [
+      [[2, 3], [3, 2], [3, 3], [4, 3], [3, 4]],
+      [[10, 2], [11, 2], [10, 3], [11, 3], [12, 3]],
+      [[7, 7], [8, 7], [7, 8], [8, 8], [9, 8]],
+      [[3, 11], [4, 11], [5, 11], [4, 12]],
+      [[11, 11], [12, 11], [11, 12], [12, 12]],
     ];
-    for (let i = 0; i < spots.length; i++) {
-      const [x, y] = spots[i];
-      setPx(ctx, tx, ty, x, y, flecks[i % flecks.length]);
+    for (const cluster of clusters) {
+      // Subtle dark recess shadow below/right of vein
+      for (const [x, y] of cluster) {
+        if (y + 1 < 16) setPx(ctx, tx, ty, x, y + 1, 'rgba(0,0,0,0.28)');
+        if (x + 1 < 16) setPx(ctx, tx, ty, x + 1, y, 'rgba(0,0,0,0.18)');
+      }
+      for (let i = 0; i < cluster.length; i++) {
+        const [x, y] = cluster[i];
+        setPx(ctx, tx, ty, x, y, i === 0 ? glint : flecks[i % flecks.length]);
+      }
     }
   };
 
-  drawOre(TEX.COAL_ORE, ['#232528', '#33363b', '#191a1c'], 121);
-  drawOre(TEX.IRON_ORE, ['#d8b89b', '#b58d70', '#edd4bc'], 131);
-  drawOre(TEX.GOLD_ORE, ['#f6d448', '#cfa123', '#fff09c'], 141);
-  drawOre(TEX.DIAMOND_ORE, ['#4be8f4', '#26b8c9', '#b8fbff'], 151);
+  drawOre(TEX.COAL_ORE, ['#232528', '#33363b', '#17181b'], '#4b5059', 121);
+  drawOre(TEX.IRON_ORE, ['#d8b89b', '#b58d70', '#edd4bc'], '#fff2e2', 131);
+  drawOre(TEX.GOLD_ORE, ['#f6d448', '#cfa123', '#ffeb85'], '#ffffd4', 141);
+  drawOre(TEX.DIAMOND_ORE, ['#4be8f4', '#18b0c4', '#8ff8ff'], '#ffffff', 151);
 
-  // PLANKS
+  // PLANKS (rich warm oak grain + beveled horizontal seams)
   {
     const [tx, ty] = tileCoords(TEX.PLANKS);
     const rand = seededRand(161);
     for (let y = 0; y < 16; y++) {
       const seam = y % 4 === 0;
+      const hi = y % 4 === 1;
       for (let x = 0; x < 16; x++) {
         if (seam) {
-          setPx(ctx, tx, ty, x, y, '#7f5e32');
+          setPx(ctx, tx, ty, x, y, '#6e4f28');
+        } else if (hi && rand() > 0.25) {
+          setPx(ctx, tx, ty, x, y, '#caa062');
         } else {
-          const v = rand() > 0.6 ? '#be965a' : rand() > 0.3 ? '#b0874c' : '#a47d44';
+          const v = rand() > 0.65 ? '#be965a' : rand() > 0.3 ? '#b0874c' : '#a07840';
           setPx(ctx, tx, ty, x, y, v);
         }
       }
@@ -248,12 +270,13 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
     for (let y = 0; y < 16; y += 4) {
       const jointX = (y * 3 + 5) % 14 + 1;
       for (let dy = 1; dy < 4; dy++) {
-        setPx(ctx, tx, ty, jointX, y + dy, '#7f5e32');
+        setPx(ctx, tx, ty, jointX, y + dy, '#6e4f28');
+        if (jointX + 1 < 16) setPx(ctx, tx, ty, jointX + 1, y + dy, '#cca568');
       }
     }
   }
 
-  // BRICKS
+  // BRICKS (beveled terracotta clay masonry with subtle mortar shading)
   {
     const [tx, ty] = tileCoords(TEX.BRICKS);
     ctx.fillStyle = '#c9c2b8'; // mortar
@@ -268,7 +291,12 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
           for (let dx = 0; dx < 7; dx++) {
             const px = (bx + offset + dx + 16) % 16;
             const py = row * 4 + dy + 1;
+            const shade = dy === 0 ? 'rgba(255,255,255,0.12)' : dy === 2 ? 'rgba(0,0,0,0.18)' : null;
             setPx(ctx, tx, ty, px, py, color);
+            if (shade) {
+              ctx.fillStyle = shade;
+              ctx.fillRect(tx * 16 + px, ty * 16 + py, 1, 1);
+            }
           }
         }
       }
@@ -800,48 +828,91 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
     pctx.fillRect(x, y, w, h);
   };
 
+  const itemPixelCanvases: Record<number, HTMLCanvasElement> = {};
+  const clonePxCanvas = (): HTMLCanvasElement => {
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 16;
+    const cctx = c.getContext('2d')!;
+    cctx.imageSmoothingEnabled = false;
+    cctx.drawImage(pxCanvas, 0, 0);
+    return c;
+  };
+
   const drawToolIcon = (
     kind: 'pickaxe' | 'axe' | 'shovel' | 'sword' | 'hoe',
     head: string,
     shade: string,
+    highlight: string,
+    outline: string,
   ) => {
     pctx.clearRect(0, 0, 16, 16);
-    const wood = '#8f6231';
+    const wood = '#9e6b36';
+    const woodHi = '#bd874b';
     const woodDark = '#5c3c1b';
     if (kind === 'pickaxe') {
-      for (let i = 0; i < 8; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? wood : woodDark);
-      p(4, 2, 8, 2, head);
-      p(10, 3, 2, 2, head);
-      p(11, 5, 2, 3, shade);
-      p(12, 8, 2, 2, shade);
-      p(3, 3, 2, 2, shade);
+      for (let i = 0; i < 9; i++) {
+        p(2 + i, 13 - i, 2, 2, i % 3 === 0 ? woodDark : i % 3 === 1 ? wood : woodHi);
+      }
+      p(4, 1, 8, 1, outline);
+      p(3, 2, 10, 2, head);
+      p(5, 2, 5, 1, highlight);
+      p(11, 3, 2, 3, head);
+      p(12, 4, 2, 3, head);
+      p(12, 7, 2, 2, shade);
+      p(13, 8, 1, 1, outline);
+      p(2, 3, 2, 2, shade);
+      p(2, 4, 1, 1, outline);
+      p(9, 4, 2, 2, shade);
     } else if (kind === 'axe') {
-      for (let i = 0; i < 9; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? wood : woodDark);
-      p(6, 2, 5, 2, head);
-      p(7, 4, 5, 4, head);
-      p(10, 7, 3, 2, shade);
-      p(6, 3, 2, 2, shade);
+      for (let i = 0; i < 9; i++) {
+        p(2 + i, 13 - i, 2, 2, i % 3 === 0 ? woodDark : i % 3 === 1 ? wood : woodHi);
+      }
+      p(5, 1, 6, 1, outline);
+      p(5, 2, 7, 2, head);
+      p(7, 2, 3, 1, highlight);
+      p(6, 4, 6, 4, head);
+      p(10, 4, 2, 3, highlight);
+      p(9, 7, 4, 2, shade);
+      p(12, 6, 1, 3, outline);
+      p(5, 3, 2, 2, shade);
     } else if (kind === 'shovel') {
-      for (let i = 0; i < 8; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? wood : woodDark);
-      p(9, 2, 4, 4, head);
-      p(10, 1, 3, 2, shade);
-      p(8, 3, 2, 3, shade);
+      for (let i = 0; i < 9; i++) {
+        p(2 + i, 13 - i, 2, 2, i % 3 === 0 ? woodDark : i % 3 === 1 ? wood : woodHi);
+      }
+      p(10, 1, 4, 1, outline);
+      p(9, 2, 5, 4, head);
+      p(10, 2, 2, 2, highlight);
+      p(8, 3, 2, 4, shade);
+      p(11, 6, 2, 1, outline);
+      p(14, 2, 1, 3, outline);
     } else if (kind === 'hoe') {
-      for (let i = 0; i < 9; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? wood : woodDark);
-      p(6, 2, 7, 2, head);
+      for (let i = 0; i < 9; i++) {
+        p(2 + i, 13 - i, 2, 2, i % 3 === 0 ? woodDark : i % 3 === 1 ? wood : woodHi);
+      }
+      p(5, 1, 8, 1, outline);
+      p(5, 2, 8, 2, head);
+      p(7, 2, 4, 1, highlight);
       p(11, 4, 2, 2, shade);
-      p(6, 3, 2, 1, shade);
+      p(13, 2, 1, 3, outline);
+      p(5, 3, 2, 1, shade);
     } else {
-      // sword
-      p(3, 11, 2, 2, woodDark);
-      p(4, 10, 2, 2, wood);
-      p(4, 8, 4, 1, shade);
-      p(6, 8, 1, 4, shade);
+      // Classic beveled pixel-art sword with crossguard, pommel, and glint edge
+      p(1, 13, 3, 2, woodDark);
+      p(1, 13, 2, 1, shade);
+      p(3, 11, 2, 2, wood);
+      p(3, 8, 5, 2, shade);
+      p(6, 8, 2, 5, shade);
+      p(4, 9, 3, 1, highlight);
+      p(6, 10, 1, 2, highlight);
       for (let i = 0; i < 7; i++) {
         p(6 + i, 8 - i, 2, 2, head);
+        p(6 + i, 7 - i, 1, 1, highlight);
         p(7 + i, 8 - i, 1, 1, shade);
       }
-      p(12, 1, 2, 2, '#ffffff');
+      p(12, 1, 3, 2, highlight);
+      p(14, 0, 1, 1, outline);
+      p(13, 1, 1, 1, '#ffffff');
     }
   };
 
@@ -857,17 +928,17 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
       def.toolKind === 'sword' ||
       def.toolKind === 'hoe'
     ) {
-      const shade =
+      const [shade, highlight, outline] =
         def.toolTier === 'diamond'
-          ? '#1e9aa8'
+          ? ['#168f9e', '#8af8ff', '#0b4f59']
           : def.toolTier === 'gold'
-            ? '#c99714'
+            ? ['#b88310', '#fff099', '#6e4904']
             : def.toolTier === 'iron'
-              ? '#94a3b8'
+              ? ['#8594a6', '#f1f5f9', '#475569']
               : def.toolTier === 'stone'
-                ? '#52525b'
-                : '#694420';
-      drawToolIcon(def.toolKind, def.mapColor, shade);
+                ? ['#52525b', '#a8adb5', '#2c2f36']
+                : ['#66421d', '#c99b62', '#3d250f'];
+      drawToolIcon(def.toolKind, def.mapColor, shade, highlight, outline);
     } else if (id === ItemType.STICK) {
       for (let i = 0; i < 10; i++) p(3 + i, 12 - i, 2, 2, i % 2 === 0 ? '#a67641' : '#7a5228');
     } else if (id === ItemType.COAL) {
@@ -1071,6 +1142,7 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
       p(6, 5, 2, 2, '#fef9c3');
     }
 
+    itemPixelCanvases[id] = clonePxCanvas();
     ictx.clearRect(0, 0, 32, 32);
     ictx.drawImage(pxCanvas, 0, 0, 32, 32);
     iconDataUrls[id] = iconCanvas.toDataURL('image/png');
@@ -1080,6 +1152,7 @@ export function createVoxelTextureAtlas(maxAnisotropy = 4): VoxelTextureAtlas {
     texture,
     canvas,
     iconDataUrls,
+    itemPixelCanvases,
     dispose: () => texture.dispose(),
   };
 }

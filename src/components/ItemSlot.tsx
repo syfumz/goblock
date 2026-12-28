@@ -14,9 +14,11 @@ interface ItemSlotProps {
   selected?: boolean;
   dragOver?: boolean;
   readOnlyOutput?: boolean;
+  flash?: boolean;
   sizeClass?: string;
   hintLabel?: string;
   onClickSlot: (addr: SlotAddress) => void;
+  onContextMenuSlot?: (addr: SlotAddress) => void;
   onDragStartSlot?: (addr: SlotAddress) => void;
   onDropSlot?: (target: SlotAddress, fromRaw: string) => void;
   onHoverSlot?: (label: string) => void;
@@ -57,9 +59,11 @@ export function ItemSlot({
   selected = false,
   dragOver = false,
   readOnlyOutput = false,
+  flash = false,
   sizeClass = 'w-10 h-10 sm:w-11 sm:h-11',
   hintLabel,
   onClickSlot,
+  onContextMenuSlot,
   onDragStartSlot,
   onDropSlot,
   onHoverSlot,
@@ -91,6 +95,11 @@ export function ItemSlot({
         const raw = e.dataTransfer.getData('text/plain');
         onDropSlot?.(address, raw);
       }}
+      onContextMenu={(e) => {
+        if (readOnlyOutput || !onContextMenuSlot) return;
+        e.preventDefault();
+        onContextMenuSlot(address);
+      }}
       onClick={() => onClickSlot(address)}
       onMouseEnter={() => {
         if (!onHoverSlot) return;
@@ -107,15 +116,17 @@ export function ItemSlot({
         }
       }}
       aria-label={def ? `${def.name} (${slot?.count})` : hintLabel || 'Slot kosong'}
-      title={def ? def.name : hintLabel}
+      title={def ? `${def.name}${slot && slot.count > 1 && !readOnlyOutput ? ' (klik kanan: bagi ½)' : ''}` : hintLabel}
       className={`relative ${sizeClass} shrink-0 flex items-center justify-center cursor-pointer transition-colors ${
+        flash ? 'anim-craft-flash' : ''
+      } ${
         selected
-          ? 'bg-amber-500/30 border-2 border-amber-300'
+          ? 'bg-amber-500/30 border-2 border-amber-300 shadow-[inset_0_0_0_1px_rgba(253,224,71,0.5)]'
           : dragOver
             ? 'bg-emerald-500/25 border-2 border-emerald-300'
             : readOnlyOutput
-              ? 'voxel-slot border-amber-400/50 bg-slate-900/90'
-              : 'voxel-slot hover:border-slate-300/70'
+              ? 'voxel-slot border-amber-400/60 bg-slate-900/95 hover:border-amber-300'
+              : 'voxel-slot hover:border-slate-200/80 hover:bg-slate-800/85'
       }`}
     >
       {icon && slot && (

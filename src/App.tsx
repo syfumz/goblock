@@ -5,6 +5,7 @@ import { Hud } from './components/Hud';
 import { InventoryModal } from './components/InventoryModal';
 import { MpAuthUser, MultiplayerModal } from './components/MultiplayerModal';
 import { PauseModal } from './components/PauseModal';
+import { RoomChatPanel } from './components/RoomChatPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TradingModal } from './components/TradingModal';
@@ -16,7 +17,7 @@ import {
   signOutFirebase,
   testConnection,
 } from './game/firebase';
-import { FirestoreMultiplayerClient } from './game/firestoreMultiplayer';
+import { FirestoreMultiplayerClient, RoomChatMessage } from './game/firestoreMultiplayer';
 import { ConnectionStatus, RemotePlayerState } from './game/netProtocol';
 import { getSaveSummary, loadSavedSettings, saveSettings } from './game/storage';
 import {
@@ -61,6 +62,7 @@ export default function App() {
   const [mpHostId, setMpHostId] = useState<string | null>(null);
   const [mpYouId, setMpYouId] = useState<string | null>(null);
   const [mpMaxPlayers, setMpMaxPlayers] = useState<number>(8);
+  const [mpMessages, setMpMessages] = useState<RoomChatMessage[]>([]);
   const [mpError, setMpError] = useState<string | null>(null);
   const [mpToast, setMpToast] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -175,6 +177,7 @@ export default function App() {
         mpYouIdRef.current = snap.youId;
         setMpMaxPlayers(snap.maxPlayers);
         setMpPlayers(snap.players);
+        setMpMessages([]);
         document.body.dataset.roomCode = snap.roomCode;
         document.body.dataset.playerCount = String(snap.players.filter((p) => p.connected).length);
         engineRef.current?.startMultiplayerSession({
@@ -267,6 +270,14 @@ export default function App() {
       },
       onPickupDenied: (dropId) => {
         engineRef.current?.clearDropPickupPending(dropId);
+      },
+      onChatMessage: (message) => {
+        setMpMessages((prev) => {
+          if (prev.some((m) => m.id === message.id)) return prev;
+          return [...prev, message]
+            .sort((a, b) => a.createdAtMs - b.createdAtMs)
+            .slice(-40);
+        });
       },
     });
     mpClientRef.current = mp;
@@ -437,6 +448,7 @@ export default function App() {
     mpClientRef.current?.leaveRoom().catch(() => {});
     setMpRoomCode(null);
     setMpPlayers([]);
+    setMpMessages([]);
     setMpHostId(null);
     setMpYouId(null);
     mpYouIdRef.current = null;
@@ -447,6 +459,16 @@ export default function App() {
     engineRef.current?.leaveMultiplayerSession();
     showMpToast('Kamu keluar dari room multiplayer');
   }, [showMpToast]);
+
+  const handleSendChatMessage = useCallback(
+    async (text: string): Promise<boolean> => {
+      const me = mpPlayers.find((p) => p.id === mpYouIdRef.current);
+      const senderName = me?.name || authUser?.displayName || 'Pemain';
+      const skinColor = me?.skinColor || '#22c55e';
+      return (await mpClientRef.current?.sendChatMessage(text, senderName, skinColor)) ?? false;
+    },
+    [mpPlayers, authUser],
+  );
 
   const handleCopyRoomCode = useCallback(() => {
     if (!mpRoomCode) return;
@@ -598,6 +620,15 @@ export default function App() {
           onToggleFlight={() => engineRef.current?.toggleFlight()}
           onLockPointer={() => engineRef.current?.requestPointerLock()}
           touchActions={touchActions}
+        />
+      )}
+
+      {screen === 'playing' && mpRoomCode && !inventoryOpen && !hud?.activeVillager && (
+        <RoomChatPanel
+          messages={mpMessages}
+          players={mpPlayers}
+          youId={mpYouId}
+          onSendMessage={handleSendChatMessage}
         />
       )}
 
